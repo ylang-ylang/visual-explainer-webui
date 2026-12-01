@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>默认模板：多页 Wiki 与组件变更 Diff（templates/default）</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M18 40V24l14-8 14 8v16l-14 8-14-8Z' fill='none' stroke='%23fbbf24' stroke-width='4' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%2338bdf8'/%3E%3C/svg%3E">
-<meta name="description" content="拆解 templates/default.md 的多页信息架构：L0 一屏全景与四态着色、L1 单组件 Before→After Diff、data-ve-link 双向实体锚点下钻与与上游零冲突边界。">
+<meta name="description" content="拆解 templates/default.md 的多页信息架构：常青 L0 实体视图与临时 Proposal/Diff 严格分离、单次陈述反重复纪律、data-ve-link 双向实体下钻及与上游零冲突边界。">
 <meta charset="utf-8">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -359,8 +359,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 .tpl-svg .st-new .sh { stroke: var(--ok); stroke-dasharray: 6 3; stroke-width: 2; }
 .tpl-svg .st-mod .sh { stroke: var(--accent); stroke-width: 2.2; }
 .tpl-svg .st-cpl .sh { stroke: var(--warn); stroke-width: 1.8; }
-.tpl-svg .st-keep .sh { stroke: var(--border-bright); stroke-dasharray: 4 3; stroke-width: 1.4; }
-.tpl-svg .st-keep text { fill: var(--text-dim); }
+.tpl-svg .st-forbid .sh { stroke: var(--risk, #c0392b); stroke-dasharray: 5 3; stroke-width: 2; }
 .compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
 .compare-list { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 14px; line-height: 1.55; color: var(--text-dim); }
 .compare-list strong { color: var(--text); }
@@ -378,8 +377,8 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 </svg>
 <nav class="ve-toc" aria-label="Sections">
   <div>
-    <a href="#structure">核心结构与分工</a>
-    <a href="#modes">L0 与 L1 规则</a>
+    <a href="#structure">常青 vs 临时分离</a>
+    <a href="#rules">三条编辑纪律</a>
     <a href="#show-omit">展示 vs 省略</a>
     <a href="#discovery">Agent 自动发现</a>
   </div>
@@ -388,135 +387,142 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 <main>
   <header>
     <p class="eyebrow">SKILL WIKI · L1 · PAGE TEMPLATE</p>
-    <h1>L0 一屏看全局影响，L1 单组件拆解 Before → After 变更 Diff</h1>
-    <p class="lead"><code>templates/default.md</code> 专门约束<b>多页结构与变更归属</b>，与上游 <code>SKILL.md</code> 的单页视觉 craft 与 Checksheet 质检完全正交、零冲突叠加。</p>
-    <p class="meta">covers: templates/default.md · Default Template · L0 Overview + L1 Component Diff</p>
+    <h1>常青 L0 实体与临时 Before → After Diff 严格分离</h1>
+    <p class="lead"><code>templates/default.md</code> 约束<b>多页分区、常青/临时视图隔离与反重复密度</b>，与上游 <code>SKILL.md</code> 的单页视觉 craft 和 Checksheet 质检完全正交、零冲突叠加。</p>
+    <p class="meta">covers: templates/default.md · Entity vs Proposal Split · Anti-Repetition · Bidirectional data-ve-link</p>
   </header>
 
   <figure id="structure">
     <div class="frame">
-      <svg class="ve-svg tpl-svg" viewBox="0 0 860 486" aria-label="templates/default 多页 Wiki 结构、组件四态着色、L1 变更 Diff 与上游 SKILL.md 的零冲突分工图" role="img" style="--ve-min: 738px">
-        <rect class="ve-bnd" x="20" y="16" width="820" height="94" rx="6"/>
+      <svg class="ve-svg tpl-svg" viewBox="0 0 860 532" aria-label="templates/default 零冲突双层分工、常青实体 L0 与临时提案 Diff 严格分离以及 L1 下钻结构图" role="img" style="--ve-min: 738px">
+        <rect class="ve-bnd" x="20" y="16" width="820" height="96" rx="6"/>
         <text class="ve-bnd-t" x="34" y="36">0. 零冲突双层分工 · NON-CONFLICT BOUNDARY</text>
 
-        <rect class="ve-bnd" x="20" y="146" width="820" height="114" rx="6"/>
-        <text class="ve-bnd-t" x="34" y="166">1. L0 父页 · &lt;topic&gt;.html（一屏心智模型）</text>
+        <rect class="ve-bnd" x="20" y="152" width="350" height="170" rx="6"/>
+        <text class="ve-bnd-t" x="34" y="172">1a. 常青实体页 · L0 ENTITY MAP</text>
 
-        <rect class="ve-bnd" x="20" y="308" width="820" height="162" rx="6"/>
-        <text class="ve-bnd-t" x="34" y="328">2. L1 子页 · &lt;topic&gt;/&lt;comp&gt;.html</text>
+        <rect class="ve-bnd" x="490" y="152" width="350" height="170" rx="6"/>
+        <text class="ve-bnd-t" x="504" y="172">1b. 临时提案 / Diff 页 · PROPOSAL</text>
 
-        <path class="ve-e is-hot" d="M225 98 V146"/>
-        <path class="ve-e is-async" d="M635 98 V146"/>
-        <text class="ve-el r" x="236" y="132">定多页结构与 Diff 归属</text>
-        <text class="ve-el r" x="646" y="132">定单页视觉与 Checksheet</text>
+        <rect class="ve-bnd" x="20" y="372" width="820" height="148" rx="6"/>
+        <text class="ve-bnd-t" x="34" y="392">2. L1 下钻子页 · &lt;topic&gt;/&lt;comp&gt;.html（单组件职责）</text>
 
-        <path class="ve-e is-hot" d="M126 246 V284 H430 V344"/>
-        <path class="ve-e is-hot" d="M329 246 V284 H430 V344"/>
-        <path class="ve-e is-hot" d="M531 246 V284 H430 V344"/>
-        <text class="ve-el r" x="444" y="299">data-ve-link="&lt;comp&gt;#&lt;id&gt;" 双向锚点</text>
+        <path class="ve-e is-hot" d="M224 100 V152"/>
+        <path class="ve-e is-async" d="M636 100 V152"/>
+        <text class="ve-el r" x="236" y="134">管多页分区与反重复</text>
+        <text class="ve-el r" x="648" y="134">管单页视觉与 Checksheet</text>
+
+        <path class="ve-e is-hot" d="M370 237 H484"/>
+        <text class="ve-el" x="430" y="224">data-ve-link</text>
+        <text class="ve-el" x="430" y="257">独立跳转</text>
+
+        <path class="ve-e is-hot" d="M195 322 V370"/>
+        <path class="ve-e is-hot" d="M665 322 V370"/>
+        <text class="ve-el r" x="207" y="352">常青子系统下钻</text>
+        <text class="ve-el r" x="677" y="352">变更组件 Diff 下钻</text>
 
         <g class="ve-n is-key">
-          <rect class="sh" x="42" y="46" width="366" height="52" rx="6"/>
-          <text x="225" y="68">templates/default.md</text>
-          <text class="sub" x="225" y="88">父子分区 · 四态标记 · Show vs Omit</text>
+          <rect class="sh" x="38" y="46" width="372" height="54" rx="6"/>
+          <text x="224" y="68">templates/default.md</text>
+          <text class="sub" x="224" y="89">实体/提案分离 · 反重复 · 双向锚点</text>
         </g>
 
         <g class="ve-n" data-ve-child="SKILL">
-          <rect class="sh" x="452" y="46" width="366" height="52" rx="6"/>
-          <text x="635" y="68">SKILL.md + references/*</text>
-          <text class="sub" x="635" y="88">语域 · &lt;ve-flow&gt; · 12px · Checksheet</text>
-        </g>
-
-        <g class="ve-n st-new">
-          <rect class="sh" x="38" y="184" width="176" height="62" rx="6"/>
-          <text x="126" y="209">[+] New</text>
-          <text class="sub" x="126" y="231">新增模块 · 挂子页</text>
-        </g>
-
-        <g class="ve-n st-mod is-key">
-          <rect class="sh" x="241" y="184" width="176" height="62" rx="6"/>
-          <text x="329" y="209">[~] Modified</text>
-          <text class="sub" x="329" y="231">核心改造 · 挂子页</text>
-        </g>
-
-        <g class="ve-n st-cpl">
-          <rect class="sh" x="443" y="184" width="176" height="62" rx="6"/>
-          <text x="531" y="209">[↔] Coupled</text>
-          <text class="sub" x="531" y="231">联动受影响 · 挂子页</text>
-        </g>
-
-        <g class="ve-n st-keep">
-          <rect class="sh" x="646" y="184" width="176" height="62" rx="6"/>
-          <text x="734" y="209">[=] Unchanged</text>
-          <text class="sub" x="734" y="231">未改动 · 略写背景</text>
+          <rect class="sh" x="450" y="46" width="372" height="54" rx="6"/>
+          <text x="636" y="68">SKILL.md + references/*</text>
+          <text class="sub" x="636" y="89">语域 · &lt;ve-flow&gt; · 12px · Checksheet</text>
         </g>
 
         <g class="ve-n is-key">
-          <rect class="sh" x="38" y="348" width="246" height="64" rx="6"/>
-          <text x="161" y="374">Before → After 结构 Diff</text>
-          <text class="sub" x="161" y="396">增删改流向 · 状态边界</text>
+          <rect class="sh" x="34" y="184" width="322" height="54" rx="6"/>
+          <text x="195" y="206">仅画当前真实实体与流向</text>
+          <text class="sub" x="195" y="227">一屏可读 · 1–2 句导语 · 稳态 id</text>
+        </g>
+
+        <g class="ve-n st-forbid">
+          <rect class="sh" x="34" y="252" width="322" height="54" rx="6"/>
+          <text x="195" y="274">严禁混入临时 TODO 与路线图</text>
+          <text class="sub" x="195" y="295">不放 Wave 状态 / New·Modified 标签</text>
+        </g>
+
+        <g class="ve-n st-new">
+          <rect class="sh" x="504" y="184" width="154" height="54" rx="6"/>
+          <text x="581" y="206">[+] New / Mod</text>
+          <text class="sub" x="581" y="227">新增与改造</text>
+        </g>
+
+        <g class="ve-n st-cpl">
+          <rect class="sh" x="672" y="184" width="154" height="54" rx="6"/>
+          <text x="749" y="206">[↔] Cpl / Keep</text>
+          <text class="sub" x="749" y="227">联动与背景</text>
+        </g>
+
+        <g class="ve-n st-mod is-key">
+          <rect class="sh" x="504" y="252" width="322" height="54" rx="6"/>
+          <text x="665" y="274">隔离 Before → After 与推进清单</text>
+          <text class="sub" x="665" y="295">上线后归档，不污染常青实体图</text>
         </g>
 
         <g class="ve-n">
-          <rect class="sh" x="307" y="348" width="246" height="64" rx="6"/>
-          <text x="430" y="374">Concrete Changes 清单</text>
-          <text class="sub" x="430" y="396">API · Schema · 状态 · 配置</text>
+          <rect class="sh" x="38" y="404" width="372" height="64" rx="6"/>
+          <text x="224" y="429">常青组件机制页</text>
+          <text class="sub" x="224" y="452">内部不变量 · 控制/数据流 · 故障边界</text>
         </g>
 
-        <g class="ve-n">
-          <rect class="sh" x="576" y="348" width="246" height="64" rx="6"/>
-          <text x="699" y="374">Impact, Risks &amp; Verify</text>
-          <text class="sub" x="699" y="396">爆炸半径 · 边界 · 验收</text>
+        <g class="ve-n is-key">
+          <rect class="sh" x="450" y="404" width="372" height="64" rx="6"/>
+          <text x="636" y="429">单组件变更 Diff 页</text>
+          <text class="sub" x="636" y="452">Before → After · API/Schema · 风险验收</text>
         </g>
 
-        <text class="ve-tag" x="430" y="446" text-anchor="middle">实体配稳定 id / data-ref；抽象节点挂多目标 inline 芯片，子页用 ../&lt;parent&gt;#&lt;id&gt; 反向跳回</text>
+        <text class="ve-tag" x="430" y="502" text-anchor="middle">双向锚点：稳态 id + 抽象节点行内多目标芯片，子页用 ../&lt;parent&gt;#&lt;id&gt; 反向跳回（严禁手写假 Portal CSS）</text>
       </svg>
     </div>
-    <figcaption><span class="fig-n">Fig. 1</span>模板与原版 Skill 上下正交：<code>templates/default.md</code> 管 L0 全景、四态着色、L1 单组件变更 Diff 与 <code>data-ve-link="&lt;page&gt;#&lt;id&gt;"</code> 双向实体下钻（由查看器运行时注入门户与高亮框，严禁手写假 Portal CSS），上游 <code>SKILL.md</code> 管每页渲染与体检。</figcaption>
+    <figcaption><span class="fig-n">Fig. 1</span>常青系统地图与临时变更提案严格分治：实体页保持干净常青，通过 <code>data-ve-link="upcoming-changes"</code> 链向隔离的 Proposal / Diff 页；查看器运行时注入门户、悬浮预览与高亮框。</figcaption>
   </figure>
 
-  <section id="modes">
-    <div class="sec-head"><p class="ve-label caps">Page Contracts</p><h2>L0 按场景切换“影响地图 / 机制全景”，L1 永远只写一个组件并双向锚定实体</h2></div>
+  <section id="rules">
+    <div class="sec-head"><p class="ve-label caps">Editorial Rules</p><h2>三条核心写作契约：严格分离、单次陈述、双向锚点</h2></div>
     <div class="cases">
       <div class="case" data-st="ok">
-        <span class="chip ok">Proposal / Refactor</span>
-        <h3>L0 影响地图（想法与改造）</h3>
-        <p>在一屏系统图上直接用 <b>New / Modified / Coupled / Unchanged</b> 四态（形与色双编码）标清受影响节点，凝练改造主旨与推进顺序，并为每个关键实体配稳定 <code>id</code> 与 <code>data-ve-link="&lt;comp&gt;#&lt;id&gt;"</code>。</p>
-      </div>
-      <div class="case" data-st="ok">
-        <span class="chip ok">Entity Deep-Link</span>
-        <h3>一抽象多落地，直接挂在实体上</h3>
-        <p>当 L0 的抽象实体映射到多个具体环境或子页（如 <code>DLC · COS</code> 与 <code>Local · MinIO</code>），直接在该实体旁挂多个行内 <code>&lt;span data-ve-link="page#id"&gt;</code> 芯片，而非在页底另起泛泛汇总框。</p>
+        <span class="chip ok">Entity vs TODO</span>
+        <h3>常青实体页与临时提案页严格分治</h3>
+        <p>常青 L0 只表达<b>当下真实系统</b>，绝不夹带 Wave TODO、迭代进度或 <code>New/Modified</code> 路线图标签；临时提案与推进清单独立成页并由实体图链接，上线即归档。（若整套 Wiki 本身是独立 RFC，L0 影响图可用四态徽章，但组件 Diff 仍须下沉 L1。）</p>
       </div>
       <div class="case" data-st="warn">
-        <span class="chip warn">L1 Component Page</span>
-        <h3>L1 组件子页、Diff 归属与反向跳回</h3>
-        <p>同目录发布到 <code>&lt;parent-stem&gt;/&lt;component&gt;.html</code>，聚焦单一组件的结构 Diff、接口/Schema 改动与验收；具体实体用 <code>data-ve-link="../&lt;parent&gt;#&lt;id&gt;"</code> 反向链回父页抽象实体。</p>
+        <span class="chip warn">Anti-Repetition</span>
+        <h3>每条事实只说一次，杜绝“镜像复读”</h3>
+        <p>把事实放在最合适的唯一位置（通常是图元标签或动词连线）。<b>严禁</b>在同页用正文段落、摘要卡片和镜像表格反复复述图中已画出的实体；L0 仅留 1–2 句导语 + 图，下文只在补充非视觉信息（阈值、契约、权衡）时出现。</p>
+      </div>
+      <div class="case" data-st="ok">
+        <span class="chip ok">Bidirectional Link</span>
+        <h3>稳态 <code>id</code>、多目标行内芯片与反向跳回</h3>
+        <p>L0 与 L1 关键实体配稳态 <code>id</code> / <code>data-ref</code>；一抽象多落地（如 <code>DLC · COS</code> 与 <code>Local · MinIO</code>）直接在抽象实体旁挂多个行内 <code>&lt;span data-ve-link="page#id"&gt;</code> 芯片，子页用 <code>../&lt;parent&gt;#&lt;id&gt;</code> 反向链回。</p>
       </div>
     </div>
   </section>
 
   <section id="show-omit">
-    <div class="sec-head"><p class="ve-label caps">Signal Discipline</p><h2>展示什么 vs 不展示什么（Show vs Omit）</h2></div>
+    <div class="sec-head"><p class="ve-label caps">Signal Discipline</p><h2>展示什么 vs 严格省略（Show vs Omit）</h2></div>
     <div class="compare-grid">
       <div class="case" data-st="ok">
         <span class="chip ok">Show · 必须呈现</span>
-        <h3>保留可做决策的结构信息</h3>
+        <h3>保留高信号决策结构</h3>
         <ul class="compare-list">
-          <li><strong>组件边界与动词箭头：</strong>标注谁调谁、传什么数据、在哪里跨信任或状态边界。</li>
-          <li><strong>Before → After 结构 Diff：</strong>直接画出新增、修改、移除的节点与流向变化。</li>
-          <li><strong>具体修改清单：</strong>落到接口/API、数据 Schema/存储文件、状态转移与配置契约。</li>
-          <li><strong>权衡与风险边界：</strong>明示上下游爆炸半径、关键边界条件与可落地验收标准。</li>
+          <li><strong>真实边界与动词箭头：</strong>标注谁调谁、传什么数据、在哪里跨信任或状态边界。</li>
+          <li><strong>独立页 Before → After Diff：</strong>在提案/组件子页画出增删改流向与四态影响。</li>
+          <li><strong>具体变更清单：</strong>落到接口/API、数据 Schema/存储文件、状态转移与配置契约。</li>
+          <li><strong>权衡与风险边界：</strong>明示爆炸半径、关键边界条件与可落地验收标准。</li>
         </ul>
       </div>
       <div class="case" data-st="risk">
         <span class="chip risk">Omit · 严格省略</span>
-        <h3>剔除稀释判断力的噪音内容</h3>
+        <h3>剔除污染常青视图与稀释密度的噪音</h3>
         <ul class="compare-list">
-          <li><strong>原始源码或配置全文：</strong>不贴整段文件 Dump 或冗长 YAML/JSON 列表。</li>
-          <li><strong>展开未改动模块：</strong>对 <code>Unchanged</code> 组件仅保留拓扑背景，不重复赘述细节。</li>
-          <li><strong>装饰性凑数卡片：</strong>删掉没有决策价值的空洞 KPI 数字与样板总结。</li>
-          <li><strong>把 Diff 全堆回 L0：</strong>组件级改造细节必须下沉到对应 L1 子页，守住 L0 一屏可读。</li>
+          <li><strong>在常青图混写 TODO：</strong>禁放 Wave/Sprint 状态、<code>New/Modified</code> 路线图或上线勾选单。</li>
+          <li><strong>同页复读图内实体：</strong>禁止把图里的节点逐一抄成冗长正文、摘要卡片和全量镜像表。</li>
+          <li><strong>源码 Dump 与未改动细节：</strong>不贴大段配置清单，不展开 <code>Unchanged</code> 背景模块。</li>
+          <li><strong>空洞装饰 KPI 与堆叠 L0：</strong>删掉无决策价值的凑数卡片，禁止把组件 Diff 塞回 L0。</li>
         </ul>
       </div>
     </div>
@@ -528,7 +534,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
       <div class="frame"><svg class="ve-svg ve-flow" style="--min: 600px; --max: 910px" viewBox="0 0 700 216" role="img" aria-label="Agent 通过 /bundle 索引或 /templates 发现模板目录，默认拉取 default.md，或按用户指定与 whenToUse 匹配自定义模板"><g><path class="ve-e is-hot" d="M156 48H280"/><text class="ve-el" x="218" y="39">目录 JSON</text></g><g><path class="ve-e is-hot" d="M420 48H544"/><text class="ve-el" x="482" y="39">默认命中</text></g><g><path class="ve-e is-async" d="M350 80V136"/><text class="ve-el r" x="358" y="113">按场景指定</text></g><g><path class="ve-e is-hot" d="M614 80V136"/><text class="ve-el r" x="622" y="113">L0+L1 规范</text></g><g><path class="ve-e is-async" d="M420 168H544"/><text class="ve-el" x="482" y="159">专项规范</text></g><g class="ve-n is-key" transform="translate(16 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">1. 拉取模板目录</text><text class="sub" x="70" y="46">/bundle 索引</text></g><g class="ve-n" transform="translate(280 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">2. 匹配适用模板</text><text class="sub" x="70" y="46">whenToUse</text></g><g class="ve-n" transform="translate(544 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">3a. 默认模板</text><text class="sub" x="70" y="46">default.md</text></g><g class="ve-n" transform="translate(280 136)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">3b. 自定义模板</text><text class="sub" x="70" y="46">&lt;slug&gt;.md</text></g><g class="ve-n is-key" transform="translate(544 136)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">4. 分页编排渲染</text><text class="sub" x="70" y="46">多页 + SKILL</text></g></svg></div>
       <figcaption><span class="fig-n">Fig. 2</span><code>/bundle</code> 顶部索引 JSON 与 <code>GET /api/visual-explainer/templates</code> 实时暴露 <code>defaultTemplate</code> 及每个模板的 <code>id / default / whenToUse / url</code>。</figcaption>
     </figure>
-    <p>Admin 可在 Skills 面板或通过 Skill Editor Key 新建自定义模板（<code>POST /api/skills/templates</code>）并随时切换默认模板（<code>PATCH /api/skills/templates/&lt;slug&gt;/default</code>）；无需改写 <span data-ve-child="bootstrap-prompt">bootstrap-prompt</span>，Agent 下次拉包即可自动感知并匹配。返回 <span data-ve-child="overview">overview</span> 可查看全部 23 份托管文档，或进入 <span data-ve-child="SKILL">SKILL</span> 查阅单页视觉规范。</p>
+    <p>Admin 可在 Skills 面板或通过 Skill Editor Key 新建自定义模板（<code>POST /api/skills/templates</code>）并切换默认模板（<code>PATCH /api/skills/templates/&lt;slug&gt;/default</code>）；无需改写 <span data-ve-child="bootstrap-prompt">bootstrap-prompt</span>。返回 <span data-ve-child="overview">overview</span> 查看 23 份托管文档，或进入 <span data-ve-child="SKILL">SKILL</span> 查阅单页视觉规范。</p>
   </section>
 
   <section class="sources" aria-label="Sources">

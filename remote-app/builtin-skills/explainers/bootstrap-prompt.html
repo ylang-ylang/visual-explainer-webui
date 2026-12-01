@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WebUI 入口提示词（bootstrap-prompt）</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M18 40V24l14-8 14 8v16l-14 8-14-8Z' fill='none' stroke='%23fbbf24' stroke-width='4' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%2338bdf8'/%3E%3C/svg%3E">
-<meta name="description" content="拆解 webui/bootstrap-prompt.md 的四阶段 Agent 闭环：拉取 /bundle 与模板、skillsRev 增量 Diff、双向实体下钻、先回复后解决的评论礼仪与零空闲 Token watch.sh 监听。">
+<meta name="description" content="拆解 webui/bootstrap-prompt.md 的四阶段闭环与 2 条 WebUI 优先覆盖：多页分离与 HTTP PUT 覆盖本地单页、托管评论与 Agent Pick 取代 <ve-ask>、skillsRev 增量 Diff 与评论直唤醒 watch.sh。">
 <meta charset="utf-8">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -370,54 +370,54 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
 <main>
   <header>
     <p class="eyebrow">SKILL WIKI · L1 · ENTRY PROTOCOL</p>
-    <h1>四步闭环：拉规范与模板、写图自检、挂 watch.sh 零 Token 监听再报链</h1>
-    <p class="lead"><code>webui/bootstrap-prompt.md</code> 是 WebUI 注入给所有远程 Agent 的操作手册，将 <b>拉规范与 skillsRev 增量同步、模板选型、渲染校验、双向实体下钻与回复优先的零空闲 Token 监听</b> 统一为标准 HTTP 协议。</p>
-    <p class="meta">covers: webui/bootstrap-prompt.md · 4 Stages · skillsRev Diff · Reply-First · Zero-Idle-Token watch.sh</p>
+    <h1>两条 WebUI 优先覆盖 + 四步闭环：PUT 托管、评论直唤醒 watch.sh</h1>
+    <p class="lead"><code>webui/bootstrap-prompt.md</code> 是 WebUI 注入给所有远程 Agent 的操作手册：在不修改上游 <code>SKILL.md</code> 源码的前提下，声明 <b>2 条 WebUI 优先覆盖规则</b>，并把拉包、<code>skillsRev</code> 增量同步与评论直唤醒统一为标准 HTTP 协议。</p>
+    <p class="meta">covers: webui/bootstrap-prompt.md · 2 Precedence Overrides · skillsRev Diff · Direct-Wake watch.sh</p>
   </header>
 
   <figure class="ve-steps">
-    <div class="frame"><svg class="ve-svg ve-flow" style="--min: 827px; --max: 1253px" viewBox="0 0 964 96" role="img" aria-label="Agent 遵循 bootstrap-prompt.md 执行的四阶段模板拉取、发布自检与零空闲 Token 评论闭环"><g><path class="ve-e" data-s="2" pathLength="1" d="M156 48H280"/><text class="ve-el" data-s="2" x="218" y="39">读完再写</text></g><g><path class="ve-e is-hot" data-s="3" pathLength="1" d="M420 48H544"/><text class="ve-el" data-s="3" x="482" y="39">零 ✗ 放行</text></g><g><path class="ve-e is-hot" data-s="4" pathLength="1" d="M684 36H808"/><text class="ve-el" data-s="4" x="746" y="27">comment.*</text></g><g><path class="ve-e is-async" data-s="4" pathLength="1" d="M808 60H684"/><text class="ve-el" data-s="4" x="746" y="77">--after id</text></g><circle class="ve-tok" data-s="2" r="5" style="offset-path: path('M156 48H280')"/><circle class="ve-tok" data-s="3" r="5" style="offset-path: path('M420 48H544')"/><circle class="ve-tok" data-s="4" r="5" style="offset-path: path('M684 36H808')"/><circle class="ve-tok" data-s="4" r="5" style="offset-path: path('M808 60H684')"/><g class="ve-n" data-ref="bundle" data-s="1" transform="translate(16 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">1. 拉规范与模板</text><text class="sub" x="70" y="46">/bundle + 模板</text></g><g class="ve-n is-key" data-ref="publish" data-s="2" transform="translate(280 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">2. 渲染与自查</text><text class="sub" x="70" y="46">PUT .src.html</text></g><g class="ve-n" data-ref="listen" data-s="3" transform="translate(544 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">3. 挂监听再报链</text><text class="sub" x="70" y="46">后台 watch.sh</text></g><g class="ve-n" data-ref="loop" data-s="4" transform="translate(808 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">4. 响应评论续挂</text><text class="sub" x="70" y="46">改图 + Resolve</text></g></svg></div>
+    <div class="frame"><svg class="ve-svg ve-flow" style="--min: 827px; --max: 1253px" viewBox="0 0 964 96" role="img" aria-label="Agent 遵循 bootstrap-prompt.md 执行的四阶段模板拉取、发布自检与零空闲 Token 评论闭环"><g><path class="ve-e" data-s="2" pathLength="1" d="M156 48H280"/><text class="ve-el" data-s="2" x="218" y="39">读完再写</text></g><g><path class="ve-e is-hot" data-s="3" pathLength="1" d="M420 48H544"/><text class="ve-el" data-s="3" x="482" y="39">零 ✗ 放行</text></g><g><path class="ve-e is-hot" data-s="4" pathLength="1" d="M684 36H808"/><text class="ve-el" data-s="4" x="746" y="27">comment.*</text></g><g><path class="ve-e is-async" data-s="4" pathLength="1" d="M808 60H684"/><text class="ve-el" data-s="4" x="746" y="77">--after id</text></g><circle class="ve-tok" data-s="2" r="5" style="offset-path: path('M156 48H280')"/><circle class="ve-tok" data-s="3" r="5" style="offset-path: path('M420 48H544')"/><circle class="ve-tok" data-s="4" r="5" style="offset-path: path('M684 36H808')"/><circle class="ve-tok" data-s="4" r="5" style="offset-path: path('M808 60H684')"/><g class="ve-n" data-ref="bundle" data-s="1" transform="translate(16 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">1. 拉规范与覆盖</text><text class="sub" x="70" y="46">/bundle + 模板</text></g><g class="ve-n is-key" data-ref="publish" data-s="2" transform="translate(280 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">2. 渲染与自查</text><text class="sub" x="70" y="46">PUT .src.html</text></g><g class="ve-n" data-ref="listen" data-s="3" transform="translate(544 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">3. 挂监听再报链</text><text class="sub" x="70" y="46">后台 watch.sh</text></g><g class="ve-n" data-ref="loop" data-s="4" transform="translate(808 16)"><rect class="sh" width="140" height="64" rx="6"/><text x="70" y="25">4. 响应评论续挂</text><text class="sub" x="70" y="46">直唤醒 + 回复</text></g></svg></div>
     <div class="ve-player">
       <ol class="ve-cap">
-        <li data-n="1/4">执行单条 <code>curl /bundle</code> 拉取索引、<code>SKILL.md</code> 与核心规范，记住返回的 <code>skillsRev</code> 并按索引拉取多页模板（默认 <code>GET /templates/default.md</code>）。</li>
-        <li data-n="2/4">本地核实事实并按模板划分 L0/L1、为关键实体标 <code>id</code> 与 <code>data-ve-link</code>，写 <code>./diagram.src.html</code> 后 <code>PUT</code> 渲染并修至零 <code>✗</code>。</li>
-        <li data-n="3/4">在回复 <code>page.url</code> 前下载 <code>/watch.sh</code>，携带 <code>--skills-rev</code> 以单实例后台进程监听整目录，本地静默吞掉 <code>204</code> 轮询。</li>
-        <li data-n="4/4">收到 <code>comment.*</code> 后若 <code>skillsChanged: true</code> 先拉 <code>/changes?since=</code> 增量 Diff；讨论与澄清优先回复保活，仅完成具体改动后再 Resolve 并带 <code>--after</code> 续挂。</li>
+        <li data-n="1/4">单条 <code>curl /bundle</code> 拉取官方规范与索引，记住 <code>skillsRev</code>，按索引拉取多页模板（默认 <code>templates/default.md</code>）并应用 2 条 WebUI 优先覆盖。</li>
+        <li data-n="2/4">按模板严格分离常青实体与临时 Diff、为关键实体标 <code>id</code> 与 <code>data-ve-link</code>，写 <code>./diagram.src.html</code> 后 HTTP <code>PUT</code> 渲染修至零 <code>✗</code>（并用 Agent Pick 取代 <code>&lt;ve-ask&gt;</code>）。</li>
+        <li data-n="3/4">在回复 <code>page.url</code> 前下载 <code>/watch.sh</code>，携带 <code>--skills-rev</code> 以单实例后台监听整目录，本地静默吞掉 <code>204</code> 轮询。</li>
+        <li data-n="4/4">评论发布/回复/重开直接唤醒（无需额外 Send）；若 <code>skillsChanged: true</code> 先拉 <code>/changes?since=</code> 增量 Diff，讨论优先回复保活，落实修改再 Resolve 并带 <code>--after</code> 续挂。</li>
       </ol>
       <button type="button" data-go="-1" aria-label="上一步">‹</button>
       <button type="button" data-play aria-label="播放">▶</button>
       <input type="range" aria-label="步骤">
       <button type="button" data-go="1" aria-label="下一步">›</button>
     </div>
-    <figcaption><span class="fig-n">Fig. 1</span>四阶段闭环把“一次性出图”升级为模板驱动、可长期在线且零空闲 Token 消耗的实时协作工作流。</figcaption>
+    <figcaption><span class="fig-n">Fig. 1</span>四阶段闭环把“一次性本地出图”升级为模板驱动、增量同步且评论直唤醒的零空闲 Token 协作流。</figcaption>
   </figure>
 
-  <section id="publish">
-    <div class="sec-head"><p class="ve-label caps">Stage 1–2</p><h2>上传阶段三条硬约束：先拉规范与模板、传源码查体检、不伪造门户样式</h2></div>
+  <section id="precedence">
+    <div class="sec-head"><p class="ve-label caps">WebUI Precedence &amp; Stage 1–2</p><h2>两条 WebUI 优先覆盖（上游包零改动）与发布守门规则</h2></div>
     <div class="cases">
       <div class="case" data-st="ok">
-        <span class="chip ok">Bundle + skillsRev</span>
-        <h3>先拉规范，后续只拉增量 Diff</h3>
-        <p><code>/bundle</code>、<code>/templates</code>、<code>PUT</code> 与评论事件均捎带 <code>skillsRev</code>；仅当版本前进或 <code>skillsChanged: true</code> 时请求 <code>GET /changes?since=&lt;rev&gt;</code>，避免重复重读全量文档，模板规范见 <span data-ve-child="templates/default">templates/default</span>。</p>
-      </div>
-      <div class="case" data-st="warn">
-        <span class="chip warn">PUT Guard</span>
-        <h3>只发 UTF-8 HTML 源码</h3>
-        <p>最大 <code>12 MiB</code>，目标名须为 <code>.html/.htm</code>（禁止传 <code>.src.html</code> 后缀或本地文件路径），可附 <code>?note=</code> 或 <code>X-VE-Note</code> 记录版本说明。</p>
+        <span class="chip ok">Override 1 · Multi-Page &amp; PUT</span>
+        <h3>多页分离 + PUT 覆盖本地单页默认</h3>
+        <p>遵循 <span data-ve-child="templates/default">templates/default</span> 的常青实体与临时提案严格分离规则，并通过 HTTP <code>PUT</code>（UTF-8 源码、≤ 12 MiB、<code>.html/.htm</code>）托管发布，覆盖上游 <code>SKILL.md</code> 的单页及 <code>~/.agent/diagrams/</code> 本地落盘默认。</p>
       </div>
       <div class="case" data-st="ok">
-        <span class="chip ok">Entity Link</span>
-        <h3>双向实体下钻与门户注入</h3>
-        <p>页面必含 <code>&lt;meta name="description"&gt;</code>；实体标稳定 <code>id</code>，节点或行内芯片写 <code>data-ve-link="&lt;page&gt;#&lt;id&gt;"</code>（或 <code>data-ve-child</code>），支持反向跳父页与同页跳转，严禁手写假 Portal CSS。</p>
+        <span class="chip ok">Override 2 · Comments vs &lt;ve-ask&gt;</span>
+        <h3>托管评论 + Agent Pick 取代 <code>&lt;ve-ask&gt;</code></h3>
+        <p>在托管页面使用 WebUI 持久评论、Agent Pick（<code>GET /anchors</code> + <code>POST /comments</code> 框选元素）与 <code>watch.sh</code> 闭环，取代上游 <code>&lt;ve-ask&gt;</code> 表单与手动复制粘贴聊天回复。</p>
+      </div>
+      <div class="case" data-st="warn">
+        <span class="chip warn">Sync &amp; Portal Guard</span>
+        <h3><code>skillsRev</code> 增量 Diff 与双向锚点</h3>
+        <p><code>/bundle</code>、<code>/templates</code>、<code>PUT</code> 与评论事件均捎带 <code>skillsRev</code>，前进时只拉 <code>GET /changes?since=&lt;rev&gt;</code>；实体标稳态 <code>id</code> 与 <code>data-ve-link</code>，必含 <code>meta description</code>，严禁手写假 Portal CSS。</p>
       </div>
     </div>
   </section>
 
   <section id="listener">
-    <div class="sec-head"><p class="ve-label caps">Stage 3–4</p><h2>零空闲 Token 后台监听（<code>watch.sh</code>）与 Key 生命周期自动止停</h2></div>
+    <div class="sec-head"><p class="ve-label caps">Stage 3–4</p><h2>评论发布即直唤醒（无 Send 按钮）与 Key 生命周期自动止停</h2></div>
     <figure>
       <div class="frame">
-        <svg class="ve-svg seq-svg" viewBox="0 0 860 318" aria-label="Agent 与 WebUI 之间通过 watch.sh 进行零空闲 Token 监听、评论唤醒与 Key 到期自动停止的时序图" role="img" style="--ve-min: 738px">
+        <svg class="ve-svg seq-svg" viewBox="0 0 860 318" aria-label="Agent 与 WebUI 之间通过 watch.sh 进行零空闲 Token 监听、评论直唤醒与 Key 到期自动停止的时序图" role="img" style="--ve-min: 738px">
           <g class="ve-n">
             <rect class="sh" x="62" y="18" width="180" height="38" rx="6"/>
             <text x="152" y="42">Agent + watch.sh</text>
@@ -439,19 +439,19 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           <text class="ve-el" x="312" y="79">1. PUT v1 → 零 ✗ 通过</text>
 
           <path class="ve-e is-async" d="M152 126 H466"/>
-          <text class="ve-el" x="312" y="117">2. 后台 watch.sh（整目录单连接 + PID 锁）</text>
+          <text class="ve-el" x="312" y="117">2. 后台 watch.sh（整目录单连接）</text>
 
           <path class="ve-e" d="M152 164 H752"/>
           <text class="ve-el" x="615" y="155">3. 汇报 page.url（已在线）</text>
 
           <path class="ve-e is-hot" d="M758 202 H478"/>
-          <text class="ve-el" x="615" y="193">4. 评论 / 回复 / 重开 / 点 Send</text>
+          <text class="ve-el" x="615" y="193">4. 评论 / 回复 / 重开（直唤醒）</text>
 
           <path class="ve-e is-hot" d="M472 238 H158"/>
           <text class="ve-el" x="312" y="229">5. 200 comment.* (e_9)（204 本地吞）</text>
 
           <path class="ve-e is-hot" d="M152 278 H466"/>
-          <text class="ve-el" x="312" y="269">6. 增量 Diff · 回复/Resolve → --after</text>
+          <text class="ve-el" x="312" y="269">6. /changes 增量 · 回复 → --after</text>
 
           <g class="ve-dim is-key">
             <path class="ext" d="M22 126 H44 M22 238 H44"/>
@@ -460,7 +460,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
           </g>
         </svg>
       </div>
-      <figcaption><span class="fig-n">Fig. 2</span><code>watch.sh</code> 仅依赖 POSIX sh + curl：通过 stdin 传 <code>VE_KEY</code>、本地静默吞掉 <code>204</code> 与重启抖动、默认监听全部评论事件（可选 <code>--events comment.dispatch</code>），在 Key 到期或撤销收到 <code>401/403</code> 时输出 <code>key_expired</code> 并自动止停。</figcaption>
+      <figcaption><span class="fig-n">Fig. 2</span><code>watch.sh</code> 仅依赖 POSIX sh + curl：通过 stdin 传 <code>VE_KEY</code>、本地静默吞掉 <code>204</code>，发布/回复/重开评论立即触发 <code>comment.created / replied / reopened</code> 直唤醒（无额外 Send 按钮）；收到 Key 到期或撤销的 <code>401/403</code> 时输出 <code>key_expired</code> 自动止停。</figcaption>
     </figure>
     <div class="cases">
       <div class="case" data-st="ok">
@@ -504,14 +504,14 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
             <td>同路径覆盖自动递增 <code>v2 / v3</code> 版本并返回最新 <code>skillsRev</code></td>
           </tr>
           <tr>
-            <td>评论、回复框选与编辑</td>
+            <td>评论、Agent Pick 与编辑</td>
             <td><code>GET /anchors</code> · <code>GET /comments</code> · <code>POST /comments</code> · <code>PATCH /comments/&lt;id&gt;</code> · <code>POST /resolve|reopen</code></td>
-            <td>评论与回复均支持 <code>where</code> 元素框选（Agent Pick）；讨论优先回复保持 Open，改动完成后再 Resolve</td>
+            <td>取代上游 <code>&lt;ve-ask&gt;</code>；评论与回复均支持 <code>where</code> 元素框选，讨论优先回复保活</td>
           </tr>
           <tr>
-            <td>零 Token 监听</td>
+            <td>零 Token 直唤醒监听</td>
             <td><code>GET /watch.sh</code> · <code>GET /events</code>（<code>once</code> / <code>stream</code>）</td>
-            <td>本地吞 <code>204</code>、支持 <code>--skills-rev</code>（标出 <code>skillsChanged: true</code>）、<code>--after</code> 与 Key 生命周期自动止停</td>
+            <td>本地吞 <code>204</code>、发布/回复/重开直唤醒、支持 <code>--skills-rev</code>、<code>--after</code> 与 Key 生命周期自动止停</td>
           </tr>
           <tr>
             <td>目录与版本回溯</td>
@@ -521,7 +521,7 @@ summary { cursor: pointer; font: 500 var(--t-label) var(--font-mono); margin-bot
         </tbody>
       </table>
     </div>
-    <p>拉完规范后由 <span data-ve-child="templates/default">templates/default</span> 规划多页与组件 Diff、由 <span data-ve-child="SKILL">SKILL</span> 接管单页视觉规则，或返回 <span data-ve-child="overview">overview</span> 查看全套体系。</p>
+    <p>拉完规范后由 <span data-ve-child="templates/default">templates/default</span> 规划常青实体与临时 Diff 分区、由 <span data-ve-child="SKILL">SKILL</span> 接管单页视觉规则，或返回 <span data-ve-child="overview">overview</span> 查看全套体系。</p>
   </section>
 
   <section class="sources" aria-label="Sources">

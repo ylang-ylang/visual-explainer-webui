@@ -11,13 +11,13 @@
       ],
       "htmlFile": "explainers/overview.html",
       "sourceFile": "explainers/overview.src.html",
-      "skillHash": "8d01c367d37b3608dc4e2320e7664627f7057a79cb45f91f679b1396ddc10d32",
-      "updatedAt": "2026-12-01T15:11:00.000Z"
+      "skillHash": "85705e20bf81db85cfdd689e58f5ebceb6778c88efbb29964c7dbec48d410d6f",
+      "updatedAt": "2026-12-01T16:38:00.000Z"
     },
     {
       "id": "templates/default",
       "title": "默认模板：多页 Wiki 与组件变更 Diff（templates/default）",
-      "summary": "拆解 templates/default.md 的多页信息架构：L0 一屏全景与四态着色、L1 单组件 Before→After Diff、data-ve-link 双向实体锚点下钻与与上游零冲突边界。",
+      "summary": "拆解 templates/default.md 的多页信息架构：常青 L0 实体视图与临时 Proposal/Diff 严格分离、单次陈述反重复纪律、data-ve-link 双向实体下钻及与上游零冲突边界。",
       "layer": 1,
       "parentId": "overview",
       "covers": [
@@ -25,13 +25,13 @@
       ],
       "htmlFile": "explainers/templates/default.html",
       "sourceFile": "explainers/templates/default.src.html",
-      "skillHash": "787aeab80fb92aa5aa2d91d78efdd83247fe84c9b2c9e33cff64a80fbee81121",
-      "updatedAt": "2026-12-01T15:11:00.000Z"
+      "skillHash": "e80e18e08772d2b0eb3a7e64c6332045e95cbcbe41e0079756fb3d3c7a19257d",
+      "updatedAt": "2026-12-01T16:38:00.000Z"
     },
     {
       "id": "bootstrap-prompt",
       "title": "WebUI 入口提示词（bootstrap-prompt）",
-      "summary": "拆解 webui/bootstrap-prompt.md 的四阶段 Agent 闭环：拉取 /bundle 与模板、skillsRev 增量 Diff、双向实体下钻、先回复后解决的评论礼仪与零空闲 Token watch.sh 监听。",
+      "summary": "拆解 webui/bootstrap-prompt.md 的四阶段闭环与 2 条 WebUI 优先覆盖：多页分离与 HTTP PUT 覆盖本地单页、托管评论与 Agent Pick 取代 <ve-ask>、skillsRev 增量 Diff 与评论直唤醒 watch.sh。",
       "layer": 1,
       "parentId": "overview",
       "covers": [
@@ -39,8 +39,8 @@
       ],
       "htmlFile": "explainers/bootstrap-prompt.html",
       "sourceFile": "explainers/bootstrap-prompt.src.html",
-      "skillHash": "16254bdefaf6fb442e803805ea9082d8710aa34b919ca84f89ba3c8c7d572824",
-      "updatedAt": "2026-12-01T15:11:00.000Z"
+      "skillHash": "0dbc38ce5817f73b3be673f4c875aa847bd7a2b92a904ccf7b335b2b83d5a507",
+      "updatedAt": "2026-12-01T16:38:00.000Z"
     },
     {
       "id": "SKILL",
