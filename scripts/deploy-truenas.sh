@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command immutable build, zstd stream, truenas-apps sync, and TrueNAS custom-app deploy.
+# One-command immutable build, layered OCI rsync + loopback registry transfer, truenas-apps sync, and TrueNAS custom-app deploy.
 # Never prints tokens, secrets, or keys. Never modifies git config.
 set -euo pipefail
 
@@ -8,26 +8,34 @@ usage() {
 Usage: bash scripts/deploy-truenas.sh [options] [commit-sha]
 
 Options:
-  --dry-run      Validate git state, image status, and live TrueNAS YAML diff without modifying anything
-  --skip-build   Require visual-explainer-webui:<SHA> to already exist locally (skip docker build)
-  -h, --help     Show this help message
+  --dry-run         Validate git state, image status, and live TrueNAS YAML diff without modifying anything
+  --skip-build      Require visual-explainer-webui:<SHA> to already exist locally (skip docker build)
+  --legacy-stream   Fall back to full docker save | zstd stream instead of layered OCI rsync
+  -h, --help        Show this help message
 
 Environment overrides:
-  TRUENAS_HOST       SSH target (default: truenas_admin@192.168.202.11)
-  TRUENAS_APP        TrueNAS custom app name (default: visual-explainer)
-  TRUENAS_APP_DIR    TrueNAS appdata path (default: /mnt/ylangsPool/appdata/visual-explainer)
-  TRUENAS_APPS_DIR   Local truenas-apps git checkout (default: ../truenas-apps)
+  TRUENAS_HOST                SSH target (default: truenas_admin@192.168.202.11)
+  TRUENAS_APP                 TrueNAS custom app name (default: visual-explainer)
+  TRUENAS_APP_DIR             TrueNAS appdata path (default: /mnt/ylangsPool/appdata/visual-explainer)
+  TRUENAS_APPS_DIR            Local truenas-apps git checkout (default: ../truenas-apps)
+  LOCAL_REGISTRY_DIR          Local OCI registry volume (default: $HOME/.local/state/ve-registry)
+  LOCAL_REGISTRY_PORT         Local loopback registry port (default: 5000)
+  LOCAL_REGISTRY_KEEP_TAGS    Number of recent tags retained in local registry (default: 5)
+  TRUENAS_REGISTRY_CACHE_DIR  TrueNAS rsync cache path (default: $TRUENAS_APP_DIR/registry-cache)
+  TRUENAS_DEPLOY_REG_PORT     Ephemeral TrueNAS loopback registry port (default: 0 = auto free port)
 EOF
 }
 
 DRY_RUN=0
 SKIP_BUILD=0
+LEGACY_STREAM=0
 TARGET_REF=""
 
 while (( $# > 0 )); do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
+    --legacy-stream) LEGACY_STREAM=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "Error: unknown option '$1'" >&2; usage >&2; exit 2 ;;
     *)
@@ -47,6 +55,12 @@ TRUENAS_APPS_REPO="${TRUENAS_APPS_DIR:-$(cd "$WEBUI_REPO/.." && pwd)/truenas-app
 TRUENAS_HOST="${TRUENAS_HOST:-truenas_admin@192.168.202.11}"
 TRUENAS_APP="${TRUENAS_APP:-visual-explainer}"
 TRUENAS_APP_DIR="${TRUENAS_APP_DIR:-/mnt/ylangsPool/appdata/visual-explainer}"
+LOCAL_REGISTRY_NAME="ve-local-registry"
+LOCAL_REGISTRY_DIR="${LOCAL_REGISTRY_DIR:-${HOME}/.local/state/ve-registry}"
+LOCAL_REGISTRY_PORT="${LOCAL_REGISTRY_PORT:-5000}"
+LOCAL_REGISTRY_KEEP_TAGS="${LOCAL_REGISTRY_KEEP_TAGS:-5}"
+TRUENAS_REGISTRY_CACHE_DIR="${TRUENAS_REGISTRY_CACHE_DIR:-${TRUENAS_APP_DIR}/registry-cache}"
+TRUENAS_DEPLOY_REG_PORT="${TRUENAS_DEPLOY_REG_PORT:-0}"
 GIT_AUTHOR_NAME="ylang-ylang"
 GIT_AUTHOR_EMAIL="90782530+ylang-ylang@users.noreply.github.com"
 
@@ -109,6 +123,7 @@ EXPECTED_INDEX_SHA="$(git -C "$WEBUI_REPO" show "${SHA}:remote-app/index.html" |
 echo "==> Deploy target: ${SHORT_SHA} (${SHA})"
 echo "    Subject:       ${COMMIT_SUBJECT}"
 echo "    Image:         ${IMAGE}"
+echo "    Transfer mode: $( (( LEGACY_STREAM == 1 )) && echo "legacy zstd stream" || echo "layered OCI rsync + loopback registry:2" )"
 echo "    TrueNAS host:  ${TRUENAS_HOST} (app: ${TRUENAS_APP})"
 
 # 2. Build immutable local image if not already present.
@@ -282,17 +297,159 @@ if (( DRY_RUN == 1 )); then
   exit 0
 fi
 
-# 4. Stream immutable image to TrueNAS via zstd (retaining previous image for rollback).
-T_STREAM_0=$(now_ms)
-STREAM_ACTION="reused"
+# 4. Transfer immutable image to TrueNAS (layered OCI rsync + loopback pull by default, or --legacy-stream).
+TRANSFER_ACTION="reused"
+T_PUSH_MS=0
+T_RSYNC_MS=0
+T_TNPULL_MS=0
+T_STREAM_MS=0
+RSYNC_TRANSFERRED=""
+
 if ssh "${SSH_OPTS[@]}" "$TRUENAS_HOST" "sudo -n docker image inspect $(printf '%q' "$IMAGE") >/dev/null 2>&1"; then
   echo "==> [3/6] Image ${IMAGE} already loaded on TrueNAS (skipping transfer)"
-else
-  STREAM_ACTION="streamed"
-  echo "==> [3/6] Streaming ${IMAGE} to TrueNAS via zstd -1 -T0..."
+elif (( LEGACY_STREAM == 1 )); then
+  TRANSFER_ACTION="legacy-stream"
+  T_STREAM_0=$(now_ms)
+  echo "==> [3/6] Streaming ${IMAGE} to TrueNAS via legacy zstd -1 -T0..."
   docker save "$IMAGE" | zstd -1 -T0 | ssh "${SSH_OPTS[@]}" "$TRUENAS_HOST" 'zstd -dc | sudo -n docker load'
+  T_STREAM_MS=$(( $(now_ms) - T_STREAM_0 ))
+else
+  TRANSFER_ACTION="layered"
+  echo "==> [3/6] Transferring ${IMAGE} to TrueNAS via layered OCI rsync + loopback registry:2..."
+
+  # 4a. Ensure persistent local loopback registry:2 is running and push new layer blobs.
+  T_PUSH_0=$(now_ms)
+  mkdir -p "$LOCAL_REGISTRY_DIR"
+  if ! docker image inspect registry:2 >/dev/null 2>&1; then
+    echo "    Bootstrapping local registry:2 image (one-time)..."
+    if ! docker pull registry:2; then
+      echo "    Docker Hub pull failed; loading registry:2 from TrueNAS cache..."
+      ssh "${SSH_OPTS[@]}" "$TRUENAS_HOST" 'sudo -n docker save registry:2 | zstd -1 -T0' | zstd -dc | docker load
+    fi
+  fi
+  if ! docker container inspect "$LOCAL_REGISTRY_NAME" >/dev/null 2>&1; then
+    echo "    Starting persistent local loopback registry ${LOCAL_REGISTRY_NAME} on 127.0.0.1:${LOCAL_REGISTRY_PORT}..."
+    docker run -d \
+      --name "$LOCAL_REGISTRY_NAME" \
+      --restart unless-stopped \
+      --user "$(id -u):$(id -g)" \
+      -p "127.0.0.1:${LOCAL_REGISTRY_PORT}:5000" \
+      -v "${LOCAL_REGISTRY_DIR}:/var/lib/registry" \
+      -e REGISTRY_STORAGE_DELETE_ENABLED=true \
+      registry:2 >/dev/null
+  elif [[ "$(docker container inspect -f '{{.State.Running}}' "$LOCAL_REGISTRY_NAME")" != "true" ]]; then
+    echo "    Starting existing local loopback registry ${LOCAL_REGISTRY_NAME}..."
+    docker start "$LOCAL_REGISTRY_NAME" >/dev/null
+  fi
+  LOCAL_REG_READY=0
+  for _ in $(seq 1 100); do
+    if curl -fsS "http://127.0.0.1:${LOCAL_REGISTRY_PORT}/v2/" >/dev/null 2>&1; then
+      LOCAL_REG_READY=1
+      break
+    fi
+    sleep 0.1
+  done
+  if (( LOCAL_REG_READY != 1 )); then
+    echo "Error: local loopback registry ${LOCAL_REGISTRY_NAME} on 127.0.0.1:${LOCAL_REGISTRY_PORT} did not become ready" >&2
+    docker logs "$LOCAL_REGISTRY_NAME" 2>&1 | tail -n 30 >&2 || true
+    exit 1
+  fi
+
+  LOCAL_REG_REF="127.0.0.1:${LOCAL_REGISTRY_PORT}/visual-explainer-webui:${SHA}"
+  echo "    [3a] Pushing ${IMAGE} -> ${LOCAL_REG_REF}..."
+  docker tag "$IMAGE" "$LOCAL_REG_REF"
+  if ! docker push "$LOCAL_REG_REF"; then
+    docker rmi "$LOCAL_REG_REF" >/dev/null 2>&1 || true
+    exit 1
+  fi
+  docker rmi "$LOCAL_REG_REF" >/dev/null 2>&1 || true
+
+  # Keep local registry bounded without disturbing shared base layers of retained tags.
+  TAGS_DIR="${LOCAL_REGISTRY_DIR}/docker/registry/v2/repositories/visual-explainer-webui/_manifests/tags"
+  if [[ -d "$TAGS_DIR" && "$LOCAL_REGISTRY_KEEP_TAGS" =~ ^[0-9]+$ && "$LOCAL_REGISTRY_KEEP_TAGS" -gt 0 ]]; then
+    PRUNED_TAGS=0
+    while IFS= read -r old_tag; do
+      [[ -n "$old_tag" && "$old_tag" != "$SHA" ]] || continue
+      rm -rf -- "${TAGS_DIR}/${old_tag}"
+      PRUNED_TAGS=$(( PRUNED_TAGS + 1 ))
+    done < <(ls -1t "$TAGS_DIR" | tail -n +"$(( LOCAL_REGISTRY_KEEP_TAGS + 1 ))")
+    if (( PRUNED_TAGS > 0 )); then
+      echo "    Pruned ${PRUNED_TAGS} older local registry tag(s); running garbage-collect..."
+      docker exec "$LOCAL_REGISTRY_NAME" registry garbage-collect --delete-untagged /etc/docker/registry/config.yml >/dev/null 2>&1 || true
+    fi
+  fi
+  T_PUSH_MS=$(( $(now_ms) - T_PUSH_0 ))
+
+  # 4b. Incremental OCI blob sync via rsync over multiplexed SSH.
+  T_RSYNC_0=$(now_ms)
+  echo "    [3b] Syncing OCI blobs via rsync -> ${TRUENAS_HOST}:${TRUENAS_REGISTRY_CACHE_DIR}/..."
+  ssh "${SSH_OPTS[@]}" "$TRUENAS_HOST" \
+    "sudo -n bash -c 'set -euo pipefail; mkdir -p \"\$1\"; chmod 0700 \"\$1\"' _ $(printf '%q' "$TRUENAS_REGISTRY_CACHE_DIR")"
+  RSYNC_RSH="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=120 -o ControlPath=${SSH_SOCK}"
+  RSYNC_STATS_FILE="$WORK_DIR/rsync.stats"
+  rsync -a -h --no-owner --no-group --delete --stats \
+    --rsync-path="sudo -n rsync" \
+    -e "$RSYNC_RSH" \
+    "${LOCAL_REGISTRY_DIR}/" \
+    "${TRUENAS_HOST}:${TRUENAS_REGISTRY_CACHE_DIR}/" > "$RSYNC_STATS_FILE"
+  RSYNC_TRANSFERRED="$(awk -F': ' '/^Total transferred file size:/ {print $2; exit}' "$RSYNC_STATS_FILE" || true)"
+  T_RSYNC_MS=$(( $(now_ms) - T_RSYNC_0 ))
+  if [[ -n "$RSYNC_TRANSFERRED" ]]; then
+    echo "    rsync transferred: ${RSYNC_TRANSFERRED} in $(fmt_sec "$T_RSYNC_MS")"
+  fi
+
+  # 4c. Ephemeral loopback registry:2 pull on TrueNAS (zero permanent ports, EXIT trap always removes container).
+  T_TNPULL_0=$(now_ms)
+  echo "    [3c] Pulling ${IMAGE} from ephemeral TrueNAS loopback registry:2..."
+  ssh "${SSH_OPTS[@]}" "$TRUENAS_HOST" \
+    "sudo -n bash -s" -- "$TRUENAS_REGISTRY_CACHE_DIR" "$SHA" "$TRUENAS_DEPLOY_REG_PORT" <<'SH'
+set -euo pipefail
+cache_dir="$1"
+sha="$2"
+req_port="$3"
+reg_name="ve-deploy-reg"
+
+cleanup_reg() {
+  docker rm -f "$reg_name" >/dev/null 2>&1 || true
+}
+trap cleanup_reg EXIT
+
+docker rm -f "$reg_name" >/dev/null 2>&1 || true
+docker run --rm -d \
+  --name "$reg_name" \
+  -p "127.0.0.1:${req_port}:5000" \
+  -v "${cache_dir}:/var/lib/registry:ro" \
+  registry:2 >/dev/null
+
+port="$(docker port "$reg_name" 5000/tcp | head -n1 | awk -F: '{print $NF}')"
+if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+  echo "Error: failed to determine loopback port for ${reg_name}" >&2
+  exit 1
 fi
-T_STREAM_MS=$(( $(now_ms) - T_STREAM_0 ))
+
+ready=0
+for _ in $(seq 1 50); do
+  if curl -fsS "http://127.0.0.1:${port}/v2/" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 0.1
+done
+if (( ready != 1 )); then
+  echo "Error: ephemeral registry ${reg_name} on 127.0.0.1:${port} did not become ready" >&2
+  docker logs "$reg_name" 2>&1 | tail -n 30 >&2 || true
+  exit 1
+fi
+
+ref="127.0.0.1:${port}/visual-explainer-webui:${sha}"
+docker pull "$ref"
+docker tag "$ref" "visual-explainer-webui:${sha}"
+docker rmi "$ref" >/dev/null
+cleanup_reg
+trap - EXIT
+SH
+  T_TNPULL_MS=$(( $(now_ms) - T_TNPULL_0 ))
+fi
 
 # 5. Backup previous TrueNAS compose.yaml before updating anything.
 BACKUP_PATH="${TRUENAS_APP_DIR}/backups/compose.yaml.pre-${SHA}"
@@ -482,6 +639,12 @@ console.log(`  GET / SHA-256:    MATCH (${v.indexSha256.slice(0, 16)}…)`);
 console.log(`  GET /api/tree:    200 OK (entities=${v.entitiesCount}, pages=${v.totalPages}, unassigned=${v.unassignedPages}, latency=${v.treeLatenciesMs.join(" / ")} ms)`);
 console.log(`  app.update job:   ${(v.updateJobMs / 1000).toFixed(1)}s (healthy wait: ${(v.healthWaitMs / 1000).toFixed(1)}s)`);
 ' "$VERIFY_JSON"
-echo "  stage timings:    build(${BUILD_ACTION})=$(fmt_sec "$T_BUILD_MS") | inspect=$(fmt_sec "$T_PREP_MS") | stream(${STREAM_ACTION})=$(fmt_sec "$T_STREAM_MS") | git-sync=$(fmt_sec "$T_SYNC_MS") | apply+verify=$(fmt_sec "$T_APPLY_MS")"
+if [[ "$TRANSFER_ACTION" == "legacy-stream" ]]; then
+  echo "  transfer mode:    legacy-stream (zstd)"
+  echo "  stage timings:    build(${BUILD_ACTION})=$(fmt_sec "$T_BUILD_MS") | inspect=$(fmt_sec "$T_PREP_MS") | legacy-stream=$(fmt_sec "$T_STREAM_MS") | git-sync=$(fmt_sec "$T_SYNC_MS") | apply+verify=$(fmt_sec "$T_APPLY_MS")"
+else
+  echo "  transfer mode:    ${TRANSFER_ACTION}${RSYNC_TRANSFERRED:+ (rsync transferred ${RSYNC_TRANSFERRED})}"
+  echo "  stage timings:    build(${BUILD_ACTION})=$(fmt_sec "$T_BUILD_MS") | local-push=$(fmt_sec "$T_PUSH_MS") | rsync=$(fmt_sec "$T_RSYNC_MS") | tn-pull=$(fmt_sec "$T_TNPULL_MS") | git-sync=$(fmt_sec "$T_SYNC_MS") | apply+verify=$(fmt_sec "$T_APPLY_MS") | total=$(fmt_sec "$T_TOTAL_MS")"
+fi
 echo "  total elapsed:    $(fmt_sec "$T_TOTAL_MS")"
 echo "============================================================"

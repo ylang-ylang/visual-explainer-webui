@@ -431,6 +431,8 @@
     #account-self { flex: 1; min-width: 0; justify-content: flex-start; height: 30px; padding: 0 8px; color: var(--ink-2); font-size: 12.5px; }
     #account-self:hover { color: var(--ink); }
     #account-self-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    #keys-open { flex: none; height: 30px; padding: 0 7px; font-size: 12px; color: var(--ink-3); }
+    #keys-open:hover { color: var(--ink); }
     #skills-open { flex: none; height: 30px; padding: 0 7px; font-size: 12px; color: var(--ink-3); }
     #skills-open:hover { color: var(--ink); }
     #skills-open[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
@@ -1460,6 +1462,53 @@
       font-weight: 600;
     }
     .role-badge.admin { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+    .keys-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+    #keys-refresh { height: 28px; padding: 0 10px; font-size: 12px; }
+    .keys-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+    .keys-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+    .keys-section-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+    .keys-section-count {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-3);
+      padding: 1px 8px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--surface-2);
+    }
+    .keys-section .mgmt-list { margin-top: 4px; }
+    #keys-dialog .ver-pill { font-size: 12px; }
+    .key-scope-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-2);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .key-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 1px 8px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .key-pill.is-active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+    .key-pill.is-expired { border-color: var(--border); background: var(--surface-2); color: var(--ink-3); }
+    .key-pill.is-listening { border-color: var(--ok-border); background: var(--ok-soft); color: var(--ok); }
+    .key-pill.is-working { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+    .key-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+    .key-pill.is-working .key-pill-dot { animation: ve-working-pulse 1.8s ease-in-out infinite; }
     .share-form-grid { display: grid; grid-template-columns: 120px 1fr auto; gap: 8px; margin-top: 12px; align-items: center; }
     .share-form-grid .btn { height: 36px; }
     @media (max-width: 520px) {
@@ -2317,6 +2366,7 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
           <span id="account-self-name">Owner</span>
         </button>
+        <button id="keys-open" class="btn" type="button" title="Distributed keys and share links" hidden>Keys</button>
         <button id="skills-open" class="btn" type="button" title="Admin Skills Workspace" aria-pressed="false" hidden>Skills</button>
         <button id="accounts-open" class="btn" type="button" title="Manage users" hidden>Users</button>
         <button id="logout" class="btn icon-only" type="button" aria-label="Sign out" title="Sign out" hidden>
@@ -2609,6 +2659,39 @@
     <p id="accounts-error" class="dialog-error" role="alert"></p>
   </dialog>
 
+  <dialog id="keys-dialog" class="panel wide" aria-labelledby="keys-title">
+    <div class="dialog-heading">
+      <h2 id="keys-title">Distributed Keys</h2>
+      <div class="keys-head-actions">
+        <button id="keys-refresh" class="btn bordered" type="button">Refresh</button>
+        <button class="btn icon-only" type="button" data-close="keys-dialog" aria-label="Close">×</button>
+      </div>
+    </div>
+    <p class="subtle">Scoped API keys and guest share links across the workspace. Revoking a key immediately disconnects active watchers.</p>
+    <section id="keys-folder-section" class="keys-section" aria-labelledby="keys-folder-heading">
+      <div class="keys-section-head">
+        <h3 id="keys-folder-heading">Folder &amp; File API Keys</h3>
+        <span id="keys-folder-count" class="keys-section-count">0</span>
+      </div>
+      <div id="keys-folder-list" class="mgmt-list"></div>
+    </section>
+    <section id="keys-shares-section" class="keys-section" aria-labelledby="keys-shares-heading">
+      <div class="keys-section-head">
+        <h3 id="keys-shares-heading">Guest Share Links</h3>
+        <span id="keys-shares-count" class="keys-section-count">0</span>
+      </div>
+      <div id="keys-shares-list" class="mgmt-list"></div>
+    </section>
+    <section id="keys-skills-section" class="keys-section" aria-labelledby="keys-skills-heading" hidden>
+      <div class="keys-section-head">
+        <h3 id="keys-skills-heading">Skill Editor Keys</h3>
+        <span id="keys-skills-count" class="keys-section-count">0</span>
+      </div>
+      <div id="keys-skills-list" class="mgmt-list"></div>
+    </section>
+    <p id="keys-error" class="dialog-error" role="alert"></p>
+  </dialog>
+
   <dialog id="share-dialog" class="panel" aria-labelledby="share-title">
     <div class="dialog-heading">
       <h2 id="share-title">Share</h2>
@@ -2797,6 +2880,7 @@
     let listenersPollTimer = null;
     let sharePage = null;
     let editingAccountId = null;
+    let keysRequest = null;
 
     /* Admin Skills Workspace State */
     const DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE = [
@@ -3247,9 +3331,12 @@
       document.documentElement.dataset.sync = 'locked';
       $('library-account').hidden = true;
       $('account-self').hidden = true;
+      $('keys-open').hidden = true;
       $('skills-open').hidden = true;
       $('accounts-open').hidden = true;
       $('logout').hidden = true;
+      keysRequest?.abort();
+      keysRequest = null;
       clearPreview();
       renderList();
       showPlaceholder('Sign in', 'Enter your access key to view diagrams.');
@@ -4807,6 +4894,7 @@
       $('admin-unlock').hidden = !authenticated || editable;
       $('account-self').hidden = !authenticated || !editable;
       $('account-self-name').textContent = currentAccount?.name || 'Owner';
+      $('keys-open').hidden = !authenticated || !editable;
       $('skills-open').hidden = !authenticated || role !== 'admin';
       $('skills-open').setAttribute('aria-pressed', String(inSkills));
       $('skills-open').classList.toggle('active', inSkills);
@@ -7082,6 +7170,231 @@
       $('account-created-secret').value = '';
       $('account-created-box').hidden = true;
       $('accounts-error').textContent = '';
+    });
+
+    /* Global Distributed Keys */
+    function makeKeyActivePill(isActive) {
+      const pill = document.createElement('span');
+      pill.className = 'key-pill ' + (isActive ? 'is-active' : 'is-expired');
+      pill.textContent = isActive ? 'Active' : 'Expired';
+      return pill;
+    }
+    function makeKeyLivePill(item) {
+      if (item.state !== 'listening' && item.state !== 'working') return null;
+      const pill = document.createElement('span');
+      pill.className = 'key-pill ' + (item.state === 'listening' ? 'is-listening' : 'is-working');
+      pill.dataset.state = item.state;
+      const dot = document.createElement('span');
+      dot.className = 'key-pill-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = item.state === 'listening' ? 'Listening' : 'Working';
+      const detail = [];
+      if (item.listeningCount > 0) detail.push(`${item.listeningCount} listening`);
+      if (item.workingCount > 0) detail.push(`${item.workingCount} working`);
+      if (detail.length) pill.title = detail.join(', ');
+      pill.append(dot, label);
+      return pill;
+    }
+    function renderEmptyKeysNote(text) {
+      const empty = document.createElement('p');
+      empty.className = 'subtle';
+      empty.textContent = text;
+      return empty;
+    }
+    function renderDistributedKeys(data) {
+      const folderKeys = data.folderKeys || [];
+      const shareList = data.shares || [];
+      const skillKeys = Array.isArray(data.skillKeys) ? data.skillKeys : null;
+
+      $('keys-folder-count').textContent = String(folderKeys.length);
+      const folderFrag = document.createDocumentFragment();
+      for (const item of folderKeys) {
+        const row = document.createElement('div');
+        row.className = 'mgmt-row';
+        row.dataset.keyId = item.id;
+        row.dataset.entityId = item.entityId;
+        const copy = document.createElement('div');
+        copy.className = 'row-copy';
+        const line = document.createElement('div');
+        line.className = 'version-title-line';
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = item.name;
+        const scopeTag = document.createElement('span');
+        scopeTag.className = 'key-scope-tag';
+        scopeTag.textContent = item.entityName || item.entityId;
+        line.append(nameEl, scopeTag, makeKeyActivePill(Boolean(item.active)));
+        const livePill = makeKeyLivePill(item);
+        if (livePill) line.append(livePill);
+        copy.append(line);
+        const meta = document.createElement('small');
+        const expiryText = item.expiresAt ? `Expires ${formatDate(item.expiresAt)}` : 'No expiry';
+        meta.textContent = `Created ${formatDate(item.createdAt)} · ${expiryText}`;
+        copy.append(meta);
+        const actions = document.createElement('div');
+        actions.className = 'mgmt-actions';
+        const revokeBtn = makeButton('Revoke', async () => {
+          revokeBtn.disabled = true;
+          $('keys-error').textContent = '';
+          try {
+            await apiRequest(entityRoute(item.entityId) + '/tokens/' + encodeURIComponent(item.id), { method: 'DELETE' });
+            apiKeys.delete(item.entityId);
+            notify('API key revoked');
+            await loadDistributedKeys();
+            void refreshListeners();
+          } catch (error) {
+            $('keys-error').textContent = errorMessage(error);
+            revokeBtn.disabled = false;
+          }
+        }, 'btn bordered');
+        actions.append(revokeBtn);
+        row.append(copy, actions);
+        folderFrag.append(row);
+      }
+      if (!folderKeys.length) folderFrag.append(renderEmptyKeysNote('No folder or file API keys issued.'));
+      $('keys-folder-list').replaceChildren(folderFrag);
+
+      $('keys-shares-count').textContent = String(shareList.length);
+      const sharesFrag = document.createDocumentFragment();
+      for (const item of shareList) {
+        const row = document.createElement('div');
+        row.className = 'mgmt-row';
+        row.dataset.shareId = item.id;
+        row.dataset.filename = item.filename;
+        const copy = document.createElement('div');
+        copy.className = 'row-copy';
+        const line = document.createElement('div');
+        line.className = 'version-title-line';
+        const titleEl = document.createElement('strong');
+        titleEl.textContent = item.pageTitle || item.filename;
+        line.append(titleEl);
+        if (item.label) {
+          const labelTag = document.createElement('span');
+          labelTag.className = 'key-scope-tag';
+          labelTag.textContent = item.label;
+          line.append(labelTag);
+        }
+        line.append(makeKeyActivePill(Boolean(item.active)));
+        copy.append(line);
+        const meta = document.createElement('small');
+        const pathLabel = item.pagePath || item.filename;
+        meta.textContent = `${pathLabel} · Expires ${formatDate(item.expiresAt)} · by ${item.createdBy}`;
+        copy.append(meta);
+        const actions = document.createElement('div');
+        actions.className = 'mgmt-actions';
+        const revokeBtn = makeButton('Revoke', async () => {
+          revokeBtn.disabled = true;
+          $('keys-error').textContent = '';
+          try {
+            await apiRequest('/api/pages/' + encodeURIComponent(item.filename) + '/shares/' + encodeURIComponent(item.id), { method: 'DELETE' });
+            notify('Share link revoked');
+            await loadDistributedKeys();
+          } catch (error) {
+            $('keys-error').textContent = errorMessage(error);
+            revokeBtn.disabled = false;
+          }
+        }, 'btn bordered');
+        actions.append(revokeBtn);
+        row.append(copy, actions);
+        sharesFrag.append(row);
+      }
+      if (!shareList.length) sharesFrag.append(renderEmptyKeysNote('No guest share links issued.'));
+      $('keys-shares-list').replaceChildren(sharesFrag);
+
+      const showSkills = role === 'admin' && skillKeys !== null;
+      $('keys-skills-section').hidden = !showSkills;
+      if (showSkills) {
+        $('keys-skills-count').textContent = String(skillKeys.length);
+        const skillsFrag = document.createDocumentFragment();
+        for (const item of skillKeys) {
+          const row = document.createElement('div');
+          row.className = 'mgmt-row';
+          row.dataset.skillKeyId = item.id;
+          const copy = document.createElement('div');
+          copy.className = 'row-copy';
+          const line = document.createElement('div');
+          line.className = 'version-title-line';
+          const nameEl = document.createElement('strong');
+          nameEl.textContent = item.name;
+          const pref = document.createElement('span');
+          pref.className = 'ver-pill';
+          pref.textContent = item.prefix + '…';
+          line.append(nameEl, pref);
+          const livePill = makeKeyLivePill(item);
+          if (livePill) line.append(livePill);
+          copy.append(line);
+          const meta = document.createElement('small');
+          const used = item.lastUsedAt ? `Last used ${formatDate(item.lastUsedAt)}` : 'Never used';
+          meta.textContent = `Created ${formatDate(item.createdAt)} by ${item.createdBy} · ${used}`;
+          copy.append(meta);
+          const actions = document.createElement('div');
+          actions.className = 'mgmt-actions';
+          const revokeBtn = makeButton('Revoke', async () => {
+            revokeBtn.disabled = true;
+            $('keys-error').textContent = '';
+            try {
+              await apiRequest('/api/skills/keys/' + encodeURIComponent(item.id), { method: 'DELETE' });
+              notify('Skill Editor key revoked');
+              await loadDistributedKeys();
+              if (isSkillsMode()) void loadSkillsOverview(true);
+              void refreshListeners();
+            } catch (error) {
+              $('keys-error').textContent = errorMessage(error);
+              revokeBtn.disabled = false;
+            }
+          }, 'btn bordered');
+          actions.append(revokeBtn);
+          row.append(copy, actions);
+          skillsFrag.append(row);
+        }
+        if (!skillKeys.length) skillsFrag.append(renderEmptyKeysNote('No active Skill Editor keys.'));
+        $('keys-skills-list').replaceChildren(skillsFrag);
+      } else {
+        $('keys-skills-list').replaceChildren();
+      }
+    }
+    async function loadDistributedKeys() {
+      if (!canEdit()) return;
+      keysRequest?.abort();
+      const request = new AbortController();
+      keysRequest = request;
+      $('keys-error').textContent = '';
+      $('keys-refresh').disabled = true;
+      $('keys-skills-section').hidden = role !== 'admin';
+      if (!$('keys-folder-list').children.length) $('keys-folder-list').textContent = 'Loading…';
+      if (!$('keys-shares-list').children.length) $('keys-shares-list').textContent = 'Loading…';
+      if (role === 'admin' && !$('keys-skills-list').children.length) $('keys-skills-list').textContent = 'Loading…';
+      try {
+        const data = await apiRequest('/api/keys', {
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(REQUEST_TIMEOUT)]),
+        });
+        if (keysRequest !== request || !$('keys-dialog').open) return;
+        renderDistributedKeys(data);
+      } catch (error) {
+        if (keysRequest !== request || request.signal.aborted) return;
+        $('keys-error').textContent = errorMessage(error);
+      } finally {
+        if (keysRequest === request) {
+          keysRequest = null;
+          $('keys-refresh').disabled = false;
+        }
+      }
+    }
+    $('keys-open').addEventListener('click', () => {
+      if (!authenticated || !canEdit()) return;
+      $('keys-error').textContent = '';
+      $('keys-folder-list').replaceChildren();
+      $('keys-shares-list').replaceChildren();
+      $('keys-skills-list').replaceChildren();
+      $('keys-skills-section').hidden = role !== 'admin';
+      $('keys-dialog').showModal();
+      void loadDistributedKeys();
+    });
+    $('keys-refresh').addEventListener('click', () => { void loadDistributedKeys(); });
+    $('keys-dialog').addEventListener('close', () => {
+      keysRequest?.abort();
+      keysRequest = null;
+      $('keys-error').textContent = '';
     });
 
     /* Single-page Guest Share Links */

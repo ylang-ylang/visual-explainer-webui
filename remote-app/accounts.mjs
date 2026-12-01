@@ -267,6 +267,23 @@ export async function createShares(outputDir) {
         })
         .map(({ entry }) => shareMetadata(entry));
     },
+    listAll() {
+      const now = Date.now();
+      return shares
+        .map((entry, index) => ({
+          index,
+          item: {
+            ...shareMetadata(entry),
+            active: shareActive(entry, now),
+          },
+        }))
+        .sort((a, b) => {
+          if (a.item.active !== b.item.active) return a.item.active ? -1 : 1;
+          const diff = Date.parse(b.item.createdAt) - Date.parse(a.item.createdAt);
+          return diff !== 0 ? diff : b.index - a.index;
+        })
+        .map(({ item }) => item);
+    },
     async create({ filename, expiresIn, label = '', createdBy = 'Owner' } = {}) {
       return enqueue(async () => {
         pageFilename(filename);

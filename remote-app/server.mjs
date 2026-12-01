@@ -1381,6 +1381,14 @@ function withCount(entity, pages) {
 function scopedPage(page, id) {
   return { ...page, entityId: id, path: catalog.relative(id, page.entityId, page.path) };
 }
+function entityPathLabel(entityId, path = '', visited = new Set()) {
+  if (!entityId || visited.has(entityId)) return path;
+  visited.add(entityId);
+  let entity;
+  try { entity = catalog.entity(entityId); } catch { return path || entityId; }
+  const prefix = entity.parent ? entityPathLabel(entity.parent.entityId, entity.parent.path, visited) : '';
+  return [prefix, entity.name, path].filter(Boolean).join(' / ');
+}
 
 // Run the unmodified official package's stdio server; one process multiplexes independent MCP calls.
 const upstream = new Client({ name: 'visual-explainer-webui-bridge', version: bridgeVersion });
@@ -2481,6 +2489,53 @@ const http = createServer(async (req, res) => {
             return send(res, 204, '');
           }
         }
+        if (resource === 'keys' && parts.length === 1 && req.method === 'GET') {
+          if (!isWorkspaceMember) throw new ApiError(403, 'Workspace member access required');
+          const tokenActivity = events.tokenActivitySummary();
+          const allPages = await listPages();
+          const pageByFilename = new Map(allPages.map(page => [page.filename, page]));
+          const folderKeys = tokens.listAll().map(entry => {
+            const act = Object.hasOwn(tokenActivity, entry.id) ? tokenActivity[entry.id] : null;
+            return {
+              ...entry,
+              entityName: entityPathLabel(entry.entityId),
+              listeningCount: act?.listeningCount ?? 0,
+              workingCount: act?.workingCount ?? 0,
+              state: act?.state ?? 'idle',
+            };
+          });
+          const allShares = shares.listAll().map(entry => {
+            const page = pageByFilename.get(entry.filename);
+            const pagePath = page
+              ? (page.entityId ? entityPathLabel(page.entityId, page.path) : page.path)
+              : entry.filename;
+            return {
+              ...entry,
+              pageTitle: page ? page.title : entry.filename,
+              pagePath,
+            };
+          });
+          const payload = { folderKeys, shares: allShares };
+          if (auth.role === 'admin') {
+            const skillActivity = skillEvents.tokenActivitySummary();
+            payload.skillKeys = skills.listKeys()
+              .map((entry, index) => ({ entry, index }))
+              .sort((a, b) => {
+                const diff = Date.parse(b.entry.createdAt) - Date.parse(a.entry.createdAt);
+                return diff !== 0 ? diff : b.index - a.index;
+              })
+              .map(({ entry }) => {
+                const act = Object.hasOwn(skillActivity, entry.id) ? skillActivity[entry.id] : null;
+                return {
+                  ...entry,
+                  listeningCount: act?.listeningCount ?? 0,
+                  workingCount: act?.workingCount ?? 0,
+                  state: act?.state ?? 'idle',
+                };
+              });
+          }
+          return json(res, 200, payload);
+        }
         if (auth.role === 'agent') {
           const scoped = resource === 'entities' && id === auth.entityId &&
             ((action === 'tree' && parts.length === 3 && req.method === 'GET') ||
@@ -2818,6 +2873,11 @@ const http = createServer(async (req, res) => {
         }
         if (resource === 'pages' && action === 'shares') {
           if (!isWorkspaceMember) throw new ApiError(auth.role === 'viewer' && mutation ? 401 : 403, 'Authentication required');
+          if (parts.length === 4 && req.method === 'DELETE') {
+            pageFilename(id);
+            await shares.revoke(parts[3], id);
+            return send(res, 204, '');
+          }
           await requirePage(id);
           if (parts.length === 3 && req.method === 'GET') return json(res, 200, { shares: shares.list(id) });
           if (parts.length === 3 && req.method === 'POST') {
@@ -2830,10 +2890,6 @@ const http = createServer(async (req, res) => {
               createdBy: auth.name || 'Owner',
             });
             return json(res, 201, { share: created.share, url: new URL(`/s/${created.token}`, publicUrl).href });
-          }
-          if (parts.length === 4 && req.method === 'DELETE') {
-            await shares.revoke(parts[3], id);
-            return send(res, 204, '');
           }
         }
         if (resource === 'pages' && action === 'anchors' && parts.length === 3 && req.method === 'GET') {

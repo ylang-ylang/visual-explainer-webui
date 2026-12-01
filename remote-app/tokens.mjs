@@ -5,7 +5,7 @@ import { ApiError, entityName } from './catalog.mjs';
 
 const digest = secret => createHash('sha256').update(secret).digest('hex');
 const metadata = ({ id, name, createdAt, expiresAt }) => ({ id, name, createdAt, ...(expiresAt === undefined ? {} : { expiresAt }) });
-const active = entry => entry.expiresAt === undefined || Date.now() < Date.parse(entry.expiresAt);
+const active = (entry, now = Date.now()) => entry.expiresAt === undefined || now < Date.parse(entry.expiresAt);
 function expiry(expiresIn) {
   if (expiresIn === undefined || expiresIn === null) return {};
   if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 30 * 24 * 60 * 60) {
@@ -55,6 +55,27 @@ export async function createTokens(outputDir, catalog) {
         : null;
     },
     list(entityId) { catalog.entity(entityId); return entries.filter(entry => entry.entityId === entityId).map(metadata); },
+    listAll() {
+      const now = Date.now();
+      return entries
+        .map((entry, index) => ({
+          index,
+          item: {
+            id: entry.id,
+            entityId: entry.entityId,
+            name: entry.name,
+            createdAt: entry.createdAt,
+            ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt } : {}),
+            active: active(entry, now),
+          },
+        }))
+        .sort((a, b) => {
+          if (a.item.active !== b.item.active) return a.item.active ? -1 : 1;
+          const diff = Date.parse(b.item.createdAt) - Date.parse(a.item.createdAt);
+          return diff !== 0 ? diff : b.index - a.index;
+        })
+        .map(({ item }) => item);
+    },
     async create(entityId, name, expiresIn) {
       catalog.entity(entityId);
       const id = randomUUID();

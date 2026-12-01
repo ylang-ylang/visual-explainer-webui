@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createAccounts, createShares } from '../remote-app/accounts.mjs';
-import { ApiError } from '../remote-app/catalog.mjs';
+import { ApiError, createCatalog } from '../remote-app/catalog.mjs';
+import { createTokens } from '../remote-app/tokens.mjs';
 
 async function withTempDir(fn) {
   const dir = await mkdtemp(join(tmpdir(), 've-accounts-test-'));
@@ -325,5 +326,68 @@ test('stores reject symlinks, tighten loose file modes to 0600 on load, and seri
     await assert.rejects(() => createShares(symDir), /regular private file/);
   } finally {
     await rm(symDir, { recursive: true, force: true });
+  }
+}));
+
+test('tokens.listAll() and shares.listAll() sort active-first then newest-first without exposing secrets or hashes', () => withTempDir(async dir => {
+  const catalog = await createCatalog(dir);
+  await catalog.create('alpha', 'Alpha');
+  await catalog.create('beta', 'Beta');
+  let tokens = await createTokens(dir, catalog);
+
+  assert.deepEqual(tokens.listAll(), []);
+
+  const tOldActive = await tokens.create('alpha', 'Old Active', null);
+  await new Promise(r => setTimeout(r, 15));
+  const tExpired = await tokens.create('beta', 'Expired Key', 3600);
+  await new Promise(r => setTimeout(r, 15));
+  const tNewActive = await tokens.create('beta', 'New Active', 7200);
+
+  // Rewrite tExpired on disk to be expired in the past, then reload store
+  const tokensPath = join(dir, '.tokens.json');
+  const tokenDisk = JSON.parse(await readFile(tokensPath, 'utf8'));
+  const expEntry = tokenDisk.tokens.find(e => e.id === tExpired.token.id);
+  expEntry.expiresAt = new Date(Date.now() - 5000).toISOString();
+  await writeFile(tokensPath, JSON.stringify(tokenDisk) + '\n', { mode: 0o600 });
+
+  tokens = await createTokens(dir, catalog);
+  const allTokens = tokens.listAll();
+  assert.deepEqual(allTokens.map(t => t.id), [tNewActive.token.id, tOldActive.token.id, tExpired.token.id]);
+  assert.deepEqual(allTokens.map(t => t.active), [true, true, false]);
+  assert.equal(allTokens[0].entityId, 'beta');
+  assert.equal(typeof allTokens[0].expiresAt, 'string');
+  assert.equal(allTokens[1].entityId, 'alpha');
+  assert.equal('expiresAt' in allTokens[1], false, 'No-expiry token omits expiresAt');
+  for (const item of allTokens) {
+    assert.equal('hash' in item, false);
+    assert.equal('secret' in item, false);
+  }
+
+  let shares = await createShares(dir);
+  assert.deepEqual(shares.listAll(), []);
+
+  const sOldActive = await shares.create({ filename: 'p1.html', expiresIn: 3600, label: 'Old', createdBy: 'Alice' });
+  await new Promise(r => setTimeout(r, 15));
+  const sExpired = await shares.create({ filename: 'p2.html', expiresIn: 3600, label: 'OldExp', createdBy: 'Bob' });
+  await new Promise(r => setTimeout(r, 15));
+  const sNewActive = await shares.create({ filename: 'p2.html', expiresIn: 7200, label: 'New', createdBy: 'Owner' });
+
+  const sharesPath = join(dir, '.shares.json');
+  const shareDisk = JSON.parse(await readFile(sharesPath, 'utf8'));
+  const expShare = shareDisk.shares.find(e => e.id === sExpired.share.id);
+  expShare.expiresAt = new Date(Date.now() - 5000).toISOString();
+  await writeFile(sharesPath, JSON.stringify(shareDisk) + '\n', { mode: 0o600 });
+
+  shares = await createShares(dir);
+  const allShares = shares.listAll();
+  assert.deepEqual(allShares.map(s => s.id), [sNewActive.share.id, sOldActive.share.id, sExpired.share.id]);
+  assert.deepEqual(allShares.map(s => s.active), [true, true, false]);
+  assert.equal(allShares[0].filename, 'p2.html');
+  assert.equal(allShares[0].createdBy, 'Owner');
+  assert.equal(allShares[1].filename, 'p1.html');
+  assert.equal(allShares[1].label, 'Old');
+  for (const item of allShares) {
+    assert.equal('hash' in item, false);
+    assert.equal('token' in item, false);
   }
 }));

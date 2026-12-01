@@ -138,7 +138,9 @@ if (phase === 'persistence') {
 // 1. Setup folders and diagram
 const folderA = (await req('/api/entities', { method: 'POST', body: { id: 'events-a', name: 'Events Alpha' } })).data.entity;
 const folderB = (await req('/api/entities', { method: 'POST', body: { id: 'events-b', name: 'Events Beta' } })).data.entity;
-const keyA = (await req(`/api/entities/${folderA.id}/tokens`, { method: 'POST', body: { expiresIn: 3600 } })).data.secret;
+const keyAData = (await req(`/api/entities/${folderA.id}/tokens`, { method: 'POST', body: { name: 'Alpha Watcher', expiresIn: 3600 } })).data;
+const keyA = keyAData.secret;
+const keyAId = keyAData.token.id;
 const keyB = (await req(`/api/entities/${folderB.id}/tokens`, { method: 'POST', body: { expiresIn: 3600 } })).data.secret;
 
 const demoHtml = `<!doctype html>
@@ -230,6 +232,26 @@ try {
   assert.equal(listeners.data.listeners.connectionCount, 2);
   assert.deepEqual([...listeners.data.listeners.hosts[0].clients].sort(), ['runner-1', 'runner-2']);
 
+  // Global Distributed Keys API RBAC + live Listening activity per key
+  assert.equal((await req('/api/keys', { token: null })).status, 401);
+  assert.equal((await req('/api/keys', { token: null, headers: { Cookie: viewerCookie } })).status, 403);
+  assert.equal((await req('/api/keys', { token: keyA })).status, 403);
+  const adminKeysListening = await req('/api/keys');
+  assert.equal(adminKeysListening.status, 200);
+  assert.ok(Array.isArray(adminKeysListening.data.folderKeys));
+  assert.ok(Array.isArray(adminKeysListening.data.shares));
+  assert.ok(Array.isArray(adminKeysListening.data.skillKeys));
+  const keyAEntry = adminKeysListening.data.folderKeys.find(k => k.id === keyAId);
+  assert.ok(keyAEntry, 'GET /api/keys must include folder keyA');
+  assert.equal(keyAEntry.entityId, folderA.id);
+  assert.equal(keyAEntry.entityName, 'Events Alpha');
+  assert.equal(keyAEntry.active, true);
+  assert.equal(keyAEntry.state, 'listening');
+  assert.equal(keyAEntry.listeningCount, 2);
+  assert.equal(keyAEntry.workingCount, 0);
+  assert.equal('hash' in keyAEntry, false);
+  assert.equal('secret' in keyAEntry, false);
+
   // Human comment triggers comment.created on SSE with piggybacked skillsRev and skillsChanged flag for stale watcher
   const c1 = await req(`/api/pages/${encodeURIComponent(filename)}/comments`, {
     method: 'POST', body: { body: 'Check the 50ms budget.' },
@@ -267,6 +289,8 @@ try {
     // File API prompt includes zero-idle-token watch.sh background watcher, closed-loop updates & key-lifetime stop rules
     await ownerPage.click('#viewer-api');
     await ownerPage.waitForFunction(() => !document.querySelector('#copy-api').disabled);
+    const cachedFolderSecretBefore = await ownerPage.locator('#api-secret').inputValue();
+    assert.match(cachedFolderSecretBefore, /^ve_/);
     const payloadText = await ownerPage.locator('#api-payload').inputValue();
     assert.ok(payloadText.includes('/api/visual-explainer/watch.sh') && payloadText.includes(`./ve-watch.sh --url '${base.origin}/api/entities/${folderA.id}/events'`), 'Copied File API prompt must include watch.sh download and watcher command');
     assert.ok(payloadText.includes('zero idle tokens') && payloadText.includes('key_expired') && payloadText.includes('--after <eventId>'), 'Copied File API prompt must instruct zero-idle-token watch.sh lifecycle and stop rules');
@@ -328,6 +352,14 @@ try {
     assert.equal(afterClose.data.listeners.workingCount, 1);
     assert.equal(afterClose.data.listeners.hostCount, 1);
     assert.equal(afterClose.data.listeners.hosts[0].state, 'working');
+
+    // GET /api/keys reflects live Working grace lease per key
+    const adminKeysWorking = await req('/api/keys');
+    assert.equal(adminKeysWorking.status, 200);
+    const keyAWorking = adminKeysWorking.data.folderKeys.find(k => k.id === keyAId);
+    assert.equal(keyAWorking?.state, 'working');
+    assert.ok(keyAWorking?.workingCount >= 1);
+    assert.equal(keyAWorking?.listeningCount, 0);
 
     // Verify drawer pill shows '1 host · Working' (.hosts-pill.working) and top-toolbar dot shows amber (.is-working) even after closing drawer!
     await ownerPage.evaluate(() => refreshListeners());
@@ -404,10 +436,22 @@ try {
     await alicePage.click('#login-submit');
     await alicePage.waitForSelector('.report[aria-current="page"]');
 
-    // Alice sees shared Root, her name, NO Users button, denied /api/accounts (403)
+    // Alice sees shared Root, her name, NO Users button, YES Keys button (without Skill Editor Keys), denied /api/accounts (403)
     assert.equal(await alicePage.locator('#account-self-name').innerText(), 'Alice');
     assert.equal(await alicePage.locator('#accounts-open').isVisible(), false, 'User must not see Users management button');
+    assert.equal(await alicePage.locator('#keys-open').isVisible(), true, 'Workspace user must see Keys button');
     assert.equal(await alicePage.locator('#viewer-share').isVisible(), true);
+    const aliceKeysApi = await req('/api/keys', { token: aliceSecret });
+    assert.equal(aliceKeysApi.status, 200);
+    assert.ok(Array.isArray(aliceKeysApi.data.folderKeys));
+    assert.ok(Array.isArray(aliceKeysApi.data.shares));
+    assert.equal('skillKeys' in aliceKeysApi.data, false, 'Regular user must NOT receive skillKeys in /api/keys');
+    await alicePage.click('#keys-open');
+    await alicePage.waitForSelector('#keys-dialog[open]');
+    await alicePage.waitForSelector('#keys-folder-list .mgmt-row');
+    assert.equal(await alicePage.locator('#keys-skills-section').isVisible(), false, 'Regular user must not see Skill Editor Keys section');
+    await alicePage.click('[data-close="keys-dialog"]');
+    await alicePage.waitForSelector('#keys-dialog', { state: 'hidden' });
     const aliceDeniedGet = await alicePage.evaluate(async () => (await fetch('/api/accounts')).status);
     const aliceDeniedPost = await alicePage.evaluate(async () => (await fetch('/api/accounts', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'X', role: 'user' }),
@@ -479,6 +523,104 @@ try {
     await shareRow.waitFor({ state: 'detached' });
     assert.equal((await fetch(shareUrl)).status, 404);
     await ownerPage.click('[data-close="share-dialog"]');
+
+    // 5. Global Distributed Keys UI (#keys-open / #keys-dialog): viewer hidden, admin 3 sections, live Listening pill, 1-click Revoke kills live watcher + clears apiKeys cache
+    const viewerCtx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
+    try {
+      const viewerPage = await viewerCtx.newPage();
+      await viewerPage.goto(new URL(`/?access=${viewerKey}`, base).href);
+      await viewerPage.waitForSelector('.report[aria-current="page"]');
+      assert.equal(await viewerPage.locator('#keys-open').isVisible(), false, 'Viewer must not see Keys button');
+    } finally {
+      await viewerCtx.close();
+    }
+
+    // Unlock skills briefly to test Skill Editor Key RBAC + live Listening + 1-click Revoke from #keys-dialog
+    assert.equal((await req('/api/skills/settings', { method: 'PATCH', body: { editEnabled: true } })).status, 200);
+    const skillKeyCreated = (await req('/api/skills/keys', { method: 'POST', body: { name: 'Keys Modal Skill' } })).data;
+    assert.equal((await req('/api/keys', { token: skillKeyCreated.secret })).status, 403, 'Skill editor key must be denied GET /api/keys');
+    const skillSse = await openSse('/api/skills/events?client=skill-watch', skillKeyCreated.secret);
+
+    const watchRevokeTok = (await req(`/api/entities/${folderA.id}/tokens`, {
+      method: 'POST', body: { name: 'Live Watch Key', expiresIn: 3600 },
+    })).data;
+    const watchRevokeWait = req(`/api/entities/${folderA.id}/events?once=1&timeout=30&client=watch-sh`, {
+      token: watchRevokeTok.secret,
+    });
+    const modalShare = (await req(`/api/pages/${encodeURIComponent(filename)}/shares`, {
+      method: 'POST', body: { expiresIn: 3600, label: 'Keys Modal Share' },
+    })).data;
+    await new Promise(r => setTimeout(r, 120));
+
+    try {
+      await ownerPage.click('#keys-open');
+      await ownerPage.waitForSelector('#keys-dialog[open]');
+      await ownerPage.waitForSelector('#keys-skills-section:not([hidden])');
+
+      // Verify all visible text in #keys-dialog uses font-size >= 12px
+      const minFontPx = await ownerPage.evaluate(() => {
+        const dialog = document.getElementById('keys-dialog');
+        const sizes = [];
+        for (const el of dialog.querySelectorAll('h2, h3, p, strong, small, span, button')) {
+          if (el.offsetParent === null) continue;
+          if (!el.textContent.trim()) continue;
+          const fs = parseFloat(getComputedStyle(el).fontSize);
+          if (Number.isFinite(fs)) sizes.push(fs);
+        }
+        return Math.min(...sizes);
+      });
+      assert.ok(minFontPx >= 12, `Expected all #keys-dialog fonts >= 12px, got ${minFontPx}px`);
+
+      // Live folder watcher shows Active + green Listening pill; 1-click Revoke immediately kills live watcher (401)
+      const watchRow = ownerPage.locator(`#keys-folder-list .mgmt-row[data-key-id="${watchRevokeTok.token.id}"]`);
+      await watchRow.waitFor({ state: 'visible' });
+      assert.equal(await watchRow.locator('.key-pill.is-active').innerText(), 'Active');
+      assert.equal(await watchRow.locator('.key-pill.is-listening[data-state="listening"]').innerText(), 'Listening');
+      await watchRow.getByRole('button', { name: 'Revoke' }).click();
+      await watchRow.waitFor({ state: 'detached' });
+      const watchRevokeRes = await watchRevokeWait;
+      assert.equal(watchRevokeRes.status, 401, 'Revoking via #keys-dialog must immediately disconnect live watcher');
+      assert.match(watchRevokeRes.data.error, /revoked/i);
+
+      // Revoke the cached #viewer-api key for folderA and verify apiKeys cache is cleared
+      const allFolderTokens = (await req(`/api/entities/${folderA.id}/tokens`)).data.tokens;
+      const cachedTok = allFolderTokens.find(t => t.id !== keyAId);
+      assert.ok(cachedTok, 'Expected cached #viewer-api token for folderA');
+      const cachedRow = ownerPage.locator(`#keys-folder-list .mgmt-row[data-key-id="${cachedTok.id}"]`);
+      await cachedRow.waitFor({ state: 'visible' });
+      await cachedRow.getByRole('button', { name: 'Revoke' }).click();
+      await cachedRow.waitFor({ state: 'detached' });
+
+      // Revoke guest share link directly from #keys-dialog
+      const modalShareRow = ownerPage.locator(`#keys-shares-list .mgmt-row[data-share-id="${modalShare.share.id}"]`);
+      await modalShareRow.waitFor({ state: 'visible' });
+      await modalShareRow.getByRole('button', { name: 'Revoke' }).click();
+      await modalShareRow.waitFor({ state: 'detached' });
+      assert.equal((await fetch(modalShare.url)).status, 404);
+
+      // Live Skill Editor key shows green Listening pill; 1-click Revoke disconnects SSE and removes row
+      const skillRow = ownerPage.locator(`#keys-skills-list .mgmt-row[data-skill-key-id="${skillKeyCreated.key.id}"]`);
+      await skillRow.waitFor({ state: 'visible' });
+      assert.equal(await skillRow.locator('.key-pill.is-listening[data-state="listening"]').innerText(), 'Listening');
+      await skillRow.getByRole('button', { name: 'Revoke' }).click();
+      await skillRow.waitFor({ state: 'detached' });
+      const skillExpiredEv = await skillSse.waitFor(e => e.event === 'auth.expired');
+      assert.equal(skillExpiredEv.data.status, 'key_expired');
+
+      await ownerPage.click('[data-close="keys-dialog"]');
+      await ownerPage.waitForSelector('#keys-dialog', { state: 'hidden' });
+
+      // Reopening #viewer-api on folderA must issue a brand new key (cached apiKeys entry cleared!)
+      await ownerPage.click('#viewer-api');
+      await ownerPage.waitForFunction(() => !document.querySelector('#copy-api').disabled);
+      const refreshedFolderSecret = await ownerPage.locator('#api-secret').inputValue();
+      assert.match(refreshedFolderSecret, /^ve_/);
+      assert.notEqual(refreshedFolderSecret, cachedFolderSecretBefore, 'Revoking via #keys-dialog must clear cached apiKeys for that entity');
+      await ownerPage.click('[data-close="api-dialog"]');
+    } finally {
+      skillSse.close();
+      await req('/api/skills/settings', { method: 'PATCH', body: { editEnabled: false } });
+    }
 
     // Deleting a page cleans up its share links -> 404
     const tempPub = await req(`/api/entities/${folderA.id}/files/disposable.html`, {
