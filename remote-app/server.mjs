@@ -234,8 +234,90 @@ function headingTrail(el){
   }
   return stack.map(x=>x.text);
 }
+function isCleanBoundaryGroup(g,rect){
+  if(!g||g.nodeType!==1||isBridge(g))return false;
+  if((g.localName||g.tagName||'').toLowerCase()!=='g')return false;
+  if(g.classList?.contains('ve-n'))return false;
+  const bnds=$$('rect.ve-bnd',g).filter(n=>!isBridge(n));
+  if(bnds.length!==1||(rect&&bnds[0]!==rect))return false;
+  const kids=[...g.children];
+  return kids.length>0&&kids.every(c=>c===bnds[0]||c.matches?.('text.ve-bnd-t, title'));
+}
+function snapBoundaryTarget(rect){
+  if(!rect||rect.nodeType!==1)return rect;
+  const parent=rect.parentElement;
+  if(isCleanBoundaryGroup(parent,rect))return parent;
+  return rect;
+}
+function findBoundaryTitleForRect(rect){
+  if(!rect||!rect.matches?.('rect.ve-bnd'))return null;
+  if(isCleanBoundaryGroup(rect.parentElement,rect)){
+    const t=rect.parentElement.querySelector('text.ve-bnd-t');
+    if(t&&!isBridge(t))return t;
+  }
+  const next=rect.nextElementSibling;
+  if(next&&next.matches?.('text.ve-bnd-t')&&!isBridge(next))return next;
+  const svg=rect.closest?.('svg');
+  if(!svg)return null;
+  const rr=rect.getBoundingClientRect();
+  if(rr.width<=1||rr.height<=1)return null;
+  const allRects=$$('rect.ve-bnd',svg).filter(n=>!isBridge(n));
+  const titles=$$('text.ve-bnd-t',svg).filter(n=>!isBridge(n));
+  const slop=16;
+  for(const title of titles){
+    const tr=title.getBoundingClientRect();
+    if(!tr.width&&!tr.height)continue;
+    const cx=tr.left+tr.width/2,cy=tr.top+tr.height/2;
+    if(cx<rr.left-slop||cx>rr.right+slop||cy<rr.top-slop||cy>rr.bottom+slop)continue;
+    let smallest=rect,smallestArea=rr.width*rr.height;
+    for(const other of allRects){
+      const or=other.getBoundingClientRect();
+      if(or.width<=1||or.height<=1)continue;
+      if(cx>=or.left-slop&&cx<=or.right+slop&&cy>=or.top-slop&&cy<=or.bottom+slop){
+        const area=or.width*or.height;
+        if(area<smallestArea){smallestArea=area;smallest=other;}
+      }
+    }
+    if(smallest===rect)return title;
+  }
+  return null;
+}
+function findBoundaryRectForTitle(title){
+  if(!title||!title.matches?.('text.ve-bnd-t'))return null;
+  if(isCleanBoundaryGroup(title.parentElement)){
+    const r=title.parentElement.querySelector('rect.ve-bnd');
+    if(r&&!isBridge(r))return r;
+  }
+  const prev=title.previousElementSibling;
+  const svg=title.closest?.('svg');
+  const tr=title.getBoundingClientRect();
+  if(svg&&(tr.width>0||tr.height>0)){
+    const cx=tr.left+tr.width/2,cy=tr.top+tr.height/2;
+    const slop=16;
+    if(prev&&prev.matches?.('rect.ve-bnd')&&!isBridge(prev)){
+      const pr=prev.getBoundingClientRect();
+      if(pr.width>1&&pr.height>1&&cx>=pr.left-slop&&cx<=pr.right+slop&&cy>=pr.top-slop&&cy<=pr.bottom+slop)return prev;
+    }
+    let best=null,bestArea=Infinity;
+    for(const rect of $$('rect.ve-bnd',svg).filter(n=>!isBridge(n))){
+      const rr=rect.getBoundingClientRect();
+      if(rr.width<=1||rr.height<=1)continue;
+      if(cx>=rr.left-slop&&cx<=rr.right+slop&&cy>=rr.top-slop&&cy<=rr.bottom+slop){
+        const area=rr.width*rr.height;
+        if(area<bestArea){bestArea=area;best=rect;}
+      }
+    }
+    if(best)return best;
+  }
+  if(prev&&prev.matches?.('rect.ve-bnd')&&!isBridge(prev))return prev;
+  return null;
+}
 function textOf(el){
   if(!el)return '';
+  if(el.matches?.('rect.ve-bnd')){
+    const bndTitle=findBoundaryTitleForRect(el);
+    if(bndTitle)return clean(bndTitle.textContent);
+  }
   if(typeof SVGElement!=='undefined'&&el instanceof SVGElement){
     const texts=$$('text',el).filter(t=>!isBridge(t)).map(t=>clean(t.textContent)).filter(Boolean);
     if(texts.length)return texts.join(' · ');
@@ -252,11 +334,50 @@ function snapPickTarget(raw){
   if(!raw||raw.nodeType!==1)return raw;
   const local=(raw.localName||raw.tagName||'').toLowerCase();
   if(!SVG_LEAF_TAGS.has(local))return raw;
+  const bndTitle=raw.closest?.('text.ve-bnd-t');
+  if(bndTitle&&!isBridge(bndTitle)){
+    const rect=findBoundaryRectForTitle(bndTitle);
+    if(rect&&!isBridge(rect))return snapBoundaryTarget(rect);
+  }
+  if(local==='rect'&&raw.classList?.contains('ve-bnd'))return snapBoundaryTarget(raw);
   const snapped=raw.closest?.('g.ve-n, g[data-ve-link], g[data-ve-child], g[data-ref], g[id]');
   if(snapped&&!isBridge(snapped))return snapped;
   const parent=raw.parentElement;
   if(parent&&(parent.localName||parent.tagName||'').toLowerCase()==='g'&&!isBridge(parent))return parent;
   return raw;
+}
+function isBackgroundForBoundary(el){
+  if(!el||el.nodeType!==1)return true;
+  const tag=(el.localName||el.tagName||'').toLowerCase();
+  if(tag==='svg')return true;
+  if(tag==='g'){
+    return !el.classList?.contains('ve-n')&&!el.hasAttribute('data-ve-link')&&!el.hasAttribute('data-ve-child')&&!el.hasAttribute('data-ref')&&!isCleanBoundaryGroup(el);
+  }
+  if(tag==='figure'||tag==='div'||tag==='main'||tag==='section'||tag==='article'||tag==='body'||tag==='html'){
+    return !el.classList?.contains('ve-n')&&!el.classList?.contains('card')&&!el.hasAttribute('data-ve-link')&&!el.hasAttribute('data-ve-child')&&!el.hasAttribute('data-ref');
+  }
+  return false;
+}
+function findEnclosingBoundary(x,y,slop=6){
+  const rects=$$('rect.ve-bnd').filter(r=>!isBridge(r));
+  let best=null,bestArea=Infinity;
+  for(const rect of rects){
+    const r=rect.getBoundingClientRect();
+    if(r.width<=1||r.height<=1)continue;
+    if(x>=r.left-slop&&x<=r.right+slop&&y>=r.top-slop&&y<=r.bottom+slop){
+      const area=r.width*r.height;
+      if(area<bestArea){bestArea=area;best=rect;}
+    }
+  }
+  return best?snapBoundaryTarget(best):null;
+}
+function resolvePickAtPoint(x,y){
+  const rawUnder=document.elementFromPoint(x,y);
+  if(!rawUnder||isBackgroundForBoundary(rawUnder)){
+    const bnd=findEnclosingBoundary(x,y,6);
+    if(bnd&&!isBridge(bnd))return bnd;
+  }
+  return snapPickTarget(rawUnder);
 }
 let picking=false,threads=[],api=null,activeTheme=null,activeThemeMode='auto',draftSelector='',hoveredId='',wikiPages=[],wikiCurrent={filename:'',path:'',stem:'',dir:''};
 function applyThemeToDoc(theme,mode='auto'){
@@ -545,8 +666,7 @@ function init(){
     }
     if(picking){
       if(lastPtr){
-        const rawUnder=document.elementFromPoint(lastPtr.x,lastPtr.y);
-        const under=snapPickTarget(rawUnder);
+        const under=resolvePickAtPoint(lastPtr.x,lastPtr.y);
         if(under&&!isBridge(under)&&under!==document.documentElement&&under!==document.body)hovered=under;
       }
       if(hovered&&hovered.isConnected&&placeBox(pickBox,hovered,0))pickBox.hidden=false;
@@ -827,8 +947,7 @@ function init(){
   document.addEventListener('pointermove',e=>{
     if(!picking)return;
     lastPtr={x:e.clientX,y:e.clientY};
-    const rawUnder=document.elementFromPoint(e.clientX,e.clientY);
-    const target=snapPickTarget(rawUnder);
+    const target=resolvePickAtPoint(e.clientX,e.clientY);
     if(!target||isBridge(target)||target===document.documentElement||target===document.body){hovered=null;pickBox.hidden=true;return;}
     hovered=target;
     if(placeBox(pickBox,target,0))pickBox.hidden=false;
@@ -837,9 +956,11 @@ function init(){
   document.addEventListener('click',e=>{
     if(!picking)return;
     e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+    const hasCoords=typeof e.clientX==='number'&&typeof e.clientY==='number'&&(e.clientX!==0||e.clientY!==0);
+    const pt=hasCoords?{x:e.clientX,y:e.clientY}:lastPtr;
     const raw=hovered||e.target;
     const base=raw&&raw.nodeType===1?raw:raw?.parentElement;
-    const target=snapPickTarget(base);
+    const target=(pt?resolvePickAtPoint(pt.x,pt.y):null)||snapPickTarget(base);
     if(!target||isBridge(target))return;
     const selector=cssPath(target);
     const where={kind:'element',selector,tag:(target.localName||target.tagName||'').toLowerCase(),label:labelOf(target),quote:textOf(target).slice(0,240),headings:headingTrail(target)};
@@ -1050,12 +1171,15 @@ async function readPage(filename) {
     const thumbInfo = await lstat(join(outputDir, thumbFilename(filename))).catch(() => null);
     const hasThumb = Boolean(thumbInfo && thumbInfo.isFile() && !thumbInfo.isSymbolicLink());
     const modified = info.mtime.toISOString();
-    const commentCounts = comments.counts(filename);
+    const activity = comments.pageActivity(filename);
     return {
       filename, title, summary, modified, bytes: info.size,
       url: pageUrl(filename),
       thumbUrl: hasThumb ? `/api/pages/${encodeURIComponent(filename)}/thumb?v=${encodeURIComponent(modified)}` : null,
-      openComments: commentCounts.open, totalComments: commentCounts.total,
+      openComments: activity.open,
+      resolvedComments: activity.resolved,
+      totalComments: activity.total,
+      lastAgentActivityAt: activity.lastAgentActivityAt,
       ...catalog.location(filename),
     };
   } catch (error) {

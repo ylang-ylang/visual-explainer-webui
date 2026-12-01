@@ -252,8 +252,33 @@ export async function createComments(outputDir, { storeFile = '.comments.json', 
     return { open, resolved: owned.length - open, total: owned.length };
   }
 
+  function pageActivityFor(filename) {
+    let open = 0;
+    let resolved = 0;
+    let lastAgentActivityAt = null;
+    const considerAgent = (actor, ts) => {
+      if (actor?.role === 'agent' && typeof ts === 'string' && (!lastAgentActivityAt || ts > lastAgentActivityAt)) {
+        lastAgentActivityAt = ts;
+      }
+    };
+    for (const entry of threads) {
+      if (entry.filename !== filename) continue;
+      if (entry.status === 'open') open += 1;
+      else resolved += 1;
+      considerAgent(entry.author, entry.createdAt);
+      for (const reply of entry.replies) {
+        considerAgent(reply.author, reply.createdAt);
+      }
+      if (entry.status === 'resolved') {
+        considerAgent(entry.resolvedBy, entry.resolvedAt);
+      }
+    }
+    return { open, resolved, total: open + resolved, lastAgentActivityAt };
+  }
+
   return {
     counts(filename = null) { return countsFor(filename); },
+    pageActivity(filename) { return pageActivityFor(filename); },
     countsByVersion(filename) {
       const byVersion = new Map();
       for (const entry of threads) {

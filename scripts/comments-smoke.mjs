@@ -61,11 +61,17 @@ const kitV1 = `<!doctype html>
       <figure id="fig-arch">
         <div class="ve-n" id="node-gateway" data-ref="Gateway">API Gateway</div>
         <div class="ve-n" id="node-worker" data-ref="WorkerPool">Worker Pool</div>
-        <svg viewBox="0 0 260 80" width="260" height="80" role="img" aria-label="Storage SVG">
+        <svg viewBox="0 0 560 150" width="560" height="150" role="img" aria-label="Storage SVG">
+          <rect class="ve-bnd" id="svg-bnd-flat" x="8" y="8" width="260" height="130" rx="6"/>
+          <text class="ve-bnd-t" x="20" y="28">Storage Zone</text>
+          <g id="svg-bnd-compute">
+            <rect class="ve-bnd" x="290" y="8" width="258" height="130" rx="6"/>
+            <text class="ve-bnd-t" id="svg-bnd-compute-title" x="304" y="28">Compute Zone</text>
+          </g>
           <g class="ve-n" id="svg-cos" data-ref="COSBucket">
-            <rect id="svg-cos-rect" x="10" y="10" width="220" height="58" rx="6" fill="#eef4ff" stroke="#3b68c4" stroke-width="1.5"/>
-            <text x="120" y="36" text-anchor="middle" font-size="14" fill="#182233">COS Bucket</text>
-            <text x="120" y="54" text-anchor="middle" font-size="12" fill="#4b5a73">Object Store</text>
+            <rect id="svg-cos-rect" x="24" y="54" width="220" height="58" rx="6" fill="#eef4ff" stroke="#3b68c4" stroke-width="1.5"/>
+            <text x="134" y="80" text-anchor="middle" font-size="14" fill="#182233">COS Bucket</text>
+            <text x="134" y="98" text-anchor="middle" font-size="12" fill="#4b5a73">Object Store</text>
           </g>
         </svg>
       </figure>
@@ -260,6 +266,48 @@ try {
   assert.equal(svgThread.where.tag, 'g');
   assert.ok((svgThread.where.quote || '').includes('COS Bucket'), `Expected SVG <g> quote to contain COS Bucket, got ${svgThread.where.quote}`);
 
+  // Hollow SVG boundary box picking (c_39): clicking blank interior of hollow rect.ve-bnd picks the boundary box & captures text.ve-bnd-t label, and clicking text.ve-bnd-t snaps to enclosing boundary <g>!
+  assert.equal(await page.locator('#comments-dispatch').count(), 0, 'Redundant Send button must not exist in Comments UI');
+  await page.click('#pick-element');
+  await frame.locator('body.ve-raft-picking').waitFor({ timeout: 5000 });
+  const flatBox = await frame.locator('#svg-bnd-flat').boundingBox();
+  assert.ok(flatBox && flatBox.width > 50, 'Hollow rect.ve-bnd must have valid geometry');
+  // Click inside blank bottom-right interior of Storage Zone (outside #svg-cos)
+  const hollowX = flatBox.x + flatBox.width - 14;
+  const hollowY = flatBox.y + flatBox.height - 10;
+  await page.mouse.move(hollowX, hollowY);
+  await frame.locator('.ve-raft-pick-box:not([hidden])').waitFor({ timeout: 5000 });
+  await page.mouse.click(hollowX, hollowY);
+  await page.waitForSelector('#comment-anchor-box:not([hidden])', { timeout: 5000 });
+  await page.fill('#comment-input', 'Boundary comment on hollow Storage Zone.');
+  await page.click('#comment-submit');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '5');
+  const afterFlatBnd = (await req(`/api/pages/${encodeURIComponent(filename)}/comments`)).data.threads;
+  const flatBndThread = afterFlatBnd.find(t => t.body === 'Boundary comment on hollow Storage Zone.');
+  assert.ok(flatBndThread, 'Hollow boundary comment must persist');
+  assert.equal(flatBndThread.where.selector, '#svg-bnd-flat', 'Hollow interior click must pick enclosing rect.ve-bnd');
+  assert.equal(flatBndThread.where.label, 'Storage Zone', 'Flat rect.ve-bnd label must be enriched from sibling text.ve-bnd-t');
+
+  await page.click('#pick-element');
+  await frame.locator('body.ve-raft-picking').waitFor({ timeout: 5000 });
+  await frame.locator('#svg-bnd-compute-title').click();
+  await page.waitForSelector('#comment-anchor-box:not([hidden])', { timeout: 5000 });
+  await page.fill('#comment-input', 'Boundary title snap on Compute Zone.');
+  await page.click('#comment-submit');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '6');
+  const afterGroupBnd = (await req(`/api/pages/${encodeURIComponent(filename)}/comments`)).data.threads;
+  const groupBndThread = afterGroupBnd.find(t => t.body === 'Boundary title snap on Compute Zone.');
+  assert.ok(groupBndThread, 'Boundary title comment must persist');
+  assert.equal(groupBndThread.where.selector, '#svg-bnd-compute', 'Clicking text.ve-bnd-t must snap to its clean boundary <g>');
+  assert.equal(groupBndThread.where.label, 'Compute Zone');
+
+  // Remove the two extra boundary test threads so subsequent badge-count checks below stay unchanged
+  await req(`/api/pages/${encodeURIComponent(filename)}/comments/${flatBndThread.id}`, { method: 'DELETE' });
+  await req(`/api/pages/${encodeURIComponent(filename)}/comments/${groupBndThread.id}`, { method: 'DELETE' });
+  await page.click('#comments-close');
+  await page.click('#comments-toggle');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '4');
+
   // Clean hover-only comment anchors: NO .comment-anchor-btn or .comment-quote-btn anywhere; ONLY compact .comment-locate icon button!
   assert.equal(await page.locator('.comment-card .comment-anchor-btn, .comment-card .comment-quote-btn').count(), 0, 'Cards must not render verbose anchor/quote blocks');
   // Latest-first sorting: newest comment (svgThread) is at the very top!
@@ -356,13 +404,36 @@ try {
   });
   await assertBoxAligned('restoring layout');
 
-  // Toolbar File API button opens File API targeting this exact file without .html suffix in title
+  // Toolbar File API button opens File API targeting this exact file without .html suffix in title, and Copy has ZERO hidden-textarea flicker (c_58)!
   assert.equal(await page.locator('.report[aria-current="page"] .report-title').innerText(), 'architecture');
   assert.ok(!(await page.locator('#page-meta').innerText()).includes('.html'));
   await page.click('#viewer-api');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
   assert.equal(await page.locator('#api-title').innerText(), 'Raft Demo / raft/architecture · API');
   assert.ok((await page.locator('#api-payload').inputValue()).includes('/files/raft/architecture.html'));
+  const apiPayloadWasUnhidden = await page.evaluate(async () => {
+    const field = document.getElementById('api-payload');
+    let unhidden = false;
+    const origWrite = navigator.clipboard?.writeText?.bind(navigator.clipboard);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          if (!field.hidden) unhidden = true;
+          if (origWrite) { try { await origWrite(text); } catch {} }
+        },
+      },
+    });
+    const mo = new MutationObserver(() => { if (!field.hidden) unhidden = true; });
+    mo.observe(field, { attributes: true, attributeFilter: ['hidden'] });
+    document.getElementById('copy-api').click();
+    await new Promise(r => setTimeout(r, 80));
+    mo.disconnect();
+    return { unhidden, stillHidden: field.hidden, status: document.getElementById('api-status').textContent };
+  });
+  assert.equal(apiPayloadWasUnhidden.unhidden, false, 'copyApi must NOT unhide #api-payload before clipboard.writeText');
+  assert.equal(apiPayloadWasUnhidden.stillHidden, true);
+  assert.equal(apiPayloadWasUnhidden.status, 'Copied');
   await page.click('[data-close="api-dialog"]');
 
   // Resolve a comment in UI -> moves to folded Resolved list, open badge drops to 3
@@ -600,6 +671,45 @@ try {
   await page.locator('.comment-card .comment-ver', { hasText: 'v1' }).first().click();
   await page.waitForSelector('#history-banner:not([hidden])');
   assert.ok((await page.locator('#history-label').textContent()).includes('v1'));
+
+  // Sidebar dual-state dots (c_44 + c_49): Red open dot, zero .wiki-count/.report-badge clutter, Blue unread dot after Agent resolves -> clears on click!
+  const archRow = page.locator(`.report[data-filename="${filename}"]`);
+  assert.equal(await page.locator('#list .wiki-count, #list .report-badge').count(), 0, 'Library sidebar must not show .wiki-count or .report-badge numbers');
+  assert.equal(await archRow.locator('.page-state-dot.is-open[data-state="open"]').count(), 1, 'Page with open comments must show Red open dot');
+
+  // Create a second page so we can switch away while Agent resolves a thread on it
+  const pubNote = await req(`/api/entities/${own.id}/files/raft/status-dot.html`, {
+    method: 'PUT', token: ownKey, raw: true, body: kitV2.replace('Raft Style Demo', 'Status Dot Demo'),
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+  assert.equal(pubNote.status, 201, pubNote.text);
+  const dotFile = pubNote.data.page.filename;
+  const dotComment = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments`, {
+    method: 'POST', body: { body: 'Please verify status dot transition.' },
+  });
+  assert.equal(dotComment.status, 201);
+  await page.evaluate(() => loadPages(true));
+  await page.waitForSelector(`.report[data-filename="${dotFile}"] .page-state-dot.is-open[data-state="open"]`);
+
+  // Agent resolves the thread while user stays on architecture.html -> Blue unread dot appears on status-dot.html!
+  const dotResolve = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments/${dotComment.data.thread.id}/resolve`, {
+    method: 'POST', token: ownKey, body: { note: 'Verified and updated.' },
+  });
+  assert.equal(dotResolve.status, 200);
+  await page.evaluate(() => loadPages(true));
+  await page.waitForSelector(`.report[data-filename="${dotFile}"] .page-state-dot.is-unread[data-state="unread"]`);
+  assert.equal(await page.locator(`.report[data-filename="${dotFile}"] .page-state-dot`).count(), 1, 'Page row must show at most 1 status dot');
+
+  // Clicking status-dot.html marks it seen and clears the Blue unread dot immediately!
+  await page.locator(`.report[data-filename="${dotFile}"]`).click();
+  await page.waitForFunction((fn) => {
+    const row = document.querySelector(`.report[data-filename="${CSS.escape(fn)}"]`);
+    return row && !row.querySelector('.page-state-dot');
+  }, dotFile);
+  // Switch back to architecture.html and remove temporary dot-test page
+  await archRow.click();
+  await page.waitForSelector('#preview:not([hidden])');
+  assert.equal((await req(`/api/pages/${encodeURIComponent(dotFile)}`, { method: 'DELETE' })).status, 204);
 
   // Viewer session is read-only (can see comments, no composer, no pick-element, no resolve buttons)
   const viewerCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });

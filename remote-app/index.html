@@ -343,24 +343,6 @@
     .wiki-children[hidden] { display: none !important; }
     .report.wiki-parent-report { padding-left: 26px; }
     .report.wiki-parent-report::before { display: none; }
-    .wiki-count {
-      flex: none;
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      color: var(--ink-2);
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 0 5px;
-      line-height: 18px;
-    }
-    .report[aria-current="page"] .wiki-count {
-      background: var(--accent-soft-strong);
-      border-color: var(--accent-border);
-      color: var(--accent);
-    }
 
     .report {
       position: relative;
@@ -400,6 +382,20 @@
       color: var(--accent);
       font: 600 11.5px/18px var(--font-mono);
       text-align: center;
+    }
+    .page-state-dot {
+      flex: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+    .page-state-dot.is-open {
+      background: var(--danger);
+      box-shadow: 0 0 0 2px var(--danger-soft);
+    }
+    .page-state-dot.is-unread {
+      background: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
     }
 
     .library-account {
@@ -846,24 +842,6 @@
       background: var(--ok-soft);
       color: var(--ok);
       font-weight: 550;
-    }
-    #comments-dispatch {
-      height: 24px;
-      padding: 0 9px;
-      border-radius: 6px;
-      font-size: 11.5px;
-      font-weight: 600;
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-      color: var(--accent);
-    }
-    #comments-dispatch:hover:not(:disabled) {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
-    }
-    :root[data-theme="dark"] #comments-dispatch:hover:not(:disabled) {
-      color: #0f1218;
     }
 
     .comment-composer {
@@ -2389,10 +2367,9 @@
                 <span class="hosts-dot" aria-hidden="true"></span>
                 <span id="comments-hosts-text">0 hosts</span>
               </span>
-              <button id="comments-dispatch" class="btn primary" type="button" hidden>Send</button>
             </div>
           </div>
-          <p id="comments-lock-note" class="comments-lock-note" hidden>Unlock Skill Editing to comment or dispatch changes.</p>
+          <p id="comments-lock-note" class="comments-lock-note" hidden>Unlock Skill Editing to comment.</p>
           <form id="comment-composer" class="comment-composer" hidden>
             <div id="comment-anchor" class="anchor-chip" hidden>
               <span id="comment-anchor-box" class="anchor-box-pill" hidden>
@@ -3552,6 +3529,84 @@
       showPlaceholder('No diagrams yet', 'Right-click in the sidebar to create a folder and publish via its API.');
     }
 
+    const SEEN_PAGES_KEY = 've_seen_pages';
+    const SEEN_INIT_KEY = 've_seen_init_at';
+    function loadSeenPagesMap() {
+      try {
+        const raw = localStorage.getItem(SEEN_PAGES_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    let seenPagesMap = loadSeenPagesMap();
+    let seenInitAt = (() => {
+      try { return localStorage.getItem(SEEN_INIT_KEY) || ''; } catch { return ''; }
+    })();
+    function saveSeenPagesMap() {
+      try { localStorage.setItem(SEEN_PAGES_KEY, JSON.stringify(seenPagesMap)); } catch {}
+    }
+    function seedSeenBaselineIfNeeded(pageList) {
+      if (seenInitAt) return;
+      let maxTs = Date.now();
+      for (const p of pageList || []) {
+        maxTs = Math.max(maxTs, parseIsoTs(p.lastAgentActivityAt));
+      }
+      seenInitAt = new Date(maxTs).toISOString();
+      try { localStorage.setItem(SEEN_INIT_KEY, seenInitAt); } catch {}
+    }
+    function isPageUnread(page) {
+      if (!page || page.openComments > 0 || !page.lastAgentActivityAt) return false;
+      const agentTs = parseIsoTs(page.lastAgentActivityAt);
+      if (!agentTs) return false;
+      const baselineTs = Math.max(parseIsoTs(seenPagesMap[page.filename]), parseIsoTs(seenInitAt));
+      return agentTs > baselineTs;
+    }
+    function makePageStateDot(page) {
+      if (!page) return null;
+      if (page.openComments > 0) {
+        const dot = document.createElement('span');
+        dot.className = 'page-state-dot is-open';
+        dot.dataset.state = 'open';
+        dot.title = `${page.openComments} open comment${page.openComments === 1 ? '' : 's'} awaiting response`;
+        dot.setAttribute('aria-label', 'Open comments');
+        return dot;
+      }
+      if (isPageUnread(page)) {
+        const dot = document.createElement('span');
+        dot.className = 'page-state-dot is-unread';
+        dot.dataset.state = 'unread';
+        dot.title = 'Handled by agent · Unread';
+        dot.setAttribute('aria-label', 'Unread update');
+        return dot;
+      }
+      return null;
+    }
+    function syncPageRowStateDot(page) {
+      if (!page) return;
+      const row = [...$('list').querySelectorAll('.report')].find(el => el.dataset.filename === page.filename);
+      if (!row) return;
+      row.querySelector('.page-state-dot')?.remove();
+      const dot = makePageStateDot(page);
+      if (dot) row.append(dot);
+    }
+    function markPageSeen(page) {
+      if (!page?.filename) return;
+      const nextTs = Math.max(
+        Date.now(),
+        parseIsoTs(page.lastAgentActivityAt),
+        parseIsoTs(page.modified),
+        parseIsoTs(seenPagesMap[page.filename]),
+      );
+      const nextIso = new Date(nextTs).toISOString();
+      if (seenPagesMap[page.filename] !== nextIso) {
+        seenPagesMap[page.filename] = nextIso;
+        saveSeenPagesMap();
+      }
+      syncPageRowStateDot(page);
+    }
+
     function revealPage(page) {
       const query = $('search').value.trim().toLocaleLowerCase();
       if (!(page.title + ' ' + fullPagePath(page)).toLocaleLowerCase().includes(query)) $('search').value = '';
@@ -3595,23 +3650,8 @@
         label.className = 'report-title';
         label.textContent = pageRowName(page);
         button.append(treeIcon(wikiFolder ? 'wiki' : 'file'), label);
-        if (wikiFolder) {
-          const total = countFolderPages(wikiFolder);
-          if (total > 0) {
-            const count = document.createElement('span');
-            count.className = 'wiki-count';
-            count.textContent = String(total);
-            count.title = `${total} sub-diagram${total === 1 ? '' : 's'}`;
-            button.append(count);
-          }
-        }
-        if (page.openComments > 0) {
-          const badge = document.createElement('span');
-          badge.className = 'report-badge';
-          badge.textContent = String(page.openComments);
-          badge.title = `${page.openComments} open comment${page.openComments === 1 ? '' : 's'}`;
-          button.append(badge);
-        }
+        const dot = makePageStateDot(page);
+        if (dot) button.append(dot);
         return button;
       }
 
@@ -3851,6 +3891,7 @@
       if (explicit) {
         const path = pagePath(page);
         chooseFolder(page.entityId, page.entityId && path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+        markPageSeen(page);
       }
       $('page-title').textContent = pageTitle(page);
       $('page-title').title = pageTitle(page);
@@ -3918,9 +3959,11 @@
           return response.json();
         }));
         if (pageRequest !== request || $('login').open || dragging || movePending || contextMenuState) return false;
+        const wasLoaded = libraryLoaded;
         pages = data.pages;
         entityCatalog = data;
         treeFolders = data.folders;
+        seedSeenBaselineIfNeeded(pages);
         libraryLoaded = true;
         authenticated = true;
         role = session.role;
@@ -3939,8 +3982,10 @@
         else {
           const current = (historical && pages.find(page => page.filename === historical.filename))
             || pages.find(page => page.filename === selected?.filename) || pages[0];
-          if (current) selectPage(current);
-          else showEmptyLibrary();
+          if (current) {
+            if (!wasLoaded) markPageSeen(current);
+            selectPage(current);
+          } else showEmptyLibrary();
         }
         if (selected) {
           renderBreadcrumb(selected);
@@ -5161,23 +5206,21 @@
       updateApiExample(context);
       if ($('copy-api').disabled) return;
       $('api-status').textContent = '';
-      const wasHidden = field.hidden;
-      field.hidden = false;
-      field.focus();
-      field.select();
       let copied = false;
       if (navigator.clipboard?.writeText) {
         try { await navigator.clipboard.writeText(field.value); copied = true; } catch {}
       }
       if (apiContext !== context || !$('api-dialog').open) return;
       if (!copied) {
+        const wasHidden = field.hidden;
+        if (wasHidden) field.hidden = false;
         field.focus();
         field.select();
         try { copied = document.execCommand('copy'); } catch {}
+        if (copied && wasHidden) field.hidden = true;
       }
       if (copied) {
         $('api-status').textContent = 'Copied';
-        if (wasHidden) field.hidden = true;
       } else {
         $('api-status').textContent = 'Press Ctrl+C / ⌘C to copy.';
       }
@@ -5425,7 +5468,6 @@
         $('comments-hosts').title = hosts.length
           ? hosts.map(h => h.clients?.length ? `${h.ip} (${h.clients.join(', ')})` : h.ip).join('\n')
           : 'No connected skill agents';
-        $('comments-dispatch').hidden = !(isSkillsEditable() && commentCounts.open > 0);
         return;
       }
       $('comments-lock-note').hidden = true;
@@ -5439,7 +5481,6 @@
       $('comments-hosts').title = hosts.length
         ? hosts.map(h => h.clients?.length ? `${h.ip} (${h.clients.join(', ')})` : h.ip).join('\n')
         : 'No connected hosts';
-      $('comments-dispatch').hidden = !(commentCounts.open > 0);
     }
     function setCommentsPanel(open) {
       commentsPanelOpen = Boolean(open) && hasActiveTarget();
@@ -5458,7 +5499,10 @@
         updateDispatchBar();
         syncListenersPoll();
         if (isSkillsMode()) void loadSkillComments(selectedSkillId, true);
-        else void loadComments(selected.filename, true);
+        else {
+          markPageSeen(selected);
+          void loadComments(selected.filename, true);
+        }
       }
     }
     function updateCommentToolbar(page = selected) {
@@ -6121,11 +6165,26 @@
       $('comment-anchor-box').hidden = false;
       $('comment-anchor-box-label').textContent = 'Selected area';
     }
-    function updatePageOpenCount(filename, counts) {
+    function updatePageOpenCount(filename, counts, pageData = null) {
       const item = pages.find(p => p.filename === filename);
-      if (item && (item.openComments !== counts.open || item.totalComments !== counts.total)) {
+      if (!item) return;
+      const nextAgentAt = pageData ? (pageData.lastAgentActivityAt ?? null) : item.lastAgentActivityAt;
+      const nextResolved = counts.resolved ?? item.resolvedComments;
+      const changed = item.openComments !== counts.open
+        || item.totalComments !== counts.total
+        || item.resolvedComments !== nextResolved
+        || item.lastAgentActivityAt !== nextAgentAt;
+      if (changed) {
         item.openComments = counts.open;
+        item.resolvedComments = nextResolved;
         item.totalComments = counts.total;
+        item.lastAgentActivityAt = nextAgentAt;
+        if (selected?.filename === filename) {
+          selected.openComments = counts.open;
+          selected.resolvedComments = nextResolved;
+          selected.totalComments = counts.total;
+          selected.lastAgentActivityAt = nextAgentAt;
+        }
         renderList();
       }
     }
@@ -6143,7 +6202,8 @@
         commentCounts = data.counts;
         commentListeners = data.listeners || null;
         currentPageVersion = data.currentVersion;
-        updatePageOpenCount(filename, data.counts);
+        updatePageOpenCount(filename, data.counts, data.page);
+        if (commentsPanelOpen && !document.hidden) markPageSeen(selected);
         updateCommentToolbar(selected);
         renderComposerAnchor();
         renderComments();
@@ -6195,30 +6255,6 @@
         if (selectedSkillId) await loadSkillComments(selectedSkillId, quiet);
       } else if (selected) {
         await loadComments(selected.filename, quiet);
-      }
-    }
-    async function dispatchSkillThread(threadId, btn) {
-      if (!isSkillsMode() || !isSkillsEditable()) return;
-      if (btn) btn.disabled = true;
-      try {
-        const data = await apiRequest('/api/skills/comments/' + encodeURIComponent(threadId) + '/dispatch', {
-          method: 'POST', body: {},
-        });
-        commentListeners = data.listeners || commentListeners;
-        if (skillsData && data.listeners) {
-          skillsData.listeners = data.listeners;
-          renderSkillsHostsBadge();
-        }
-        updateDispatchBar();
-        if (data.deliveredHosts > 0) {
-          notify(`Sent skill comment to ${data.deliveredHosts} ${data.deliveredHosts === 1 ? 'host' : 'hosts'}`);
-        } else {
-          notify('Queued skill comment (0 hosts connected)');
-        }
-      } catch (error) {
-        notify('Send failed: ' + errorMessage(error));
-      } finally {
-        if (btn) btn.disabled = false;
       }
     }
     function makeCommentCard(thread) {
@@ -6363,11 +6399,6 @@
         }, 'link-btn'));
         if (thread.status === 'open') {
           actions.append(makeButton('Resolve', () => void resolveThread(thread.id), 'link-btn accent'));
-          if (isSkillsMode()) {
-            const sendThreadBtn = makeButton('Send', () => void dispatchSkillThread(thread.id, sendThreadBtn), 'link-btn accent');
-            sendThreadBtn.title = 'Dispatch this comment to connected skill agents';
-            actions.append(sendThreadBtn);
-          }
         } else {
           actions.append(makeButton('Reopen', () => void reopenThread(thread.id), 'link-btn accent'));
         }
@@ -6602,14 +6633,17 @@
     }
 
     async function copyFieldText(input, button) {
-      input.focus();
-      input.select();
       let copied = false;
       if (navigator.clipboard?.writeText) {
         try { await navigator.clipboard.writeText(input.value); copied = true; } catch {}
       }
       if (!copied) {
+        const wasHidden = input.hidden;
+        if (wasHidden) input.hidden = false;
+        input.focus();
+        input.select();
         try { copied = document.execCommand('copy'); } catch {}
+        if (copied && wasHidden) input.hidden = true;
       }
       if (copied) {
         const prev = button.textContent;
@@ -6884,57 +6918,6 @@
       $('share-created-url').value = '';
       $('share-created-box').hidden = true;
       $('share-error').textContent = '';
-    });
-
-    /* Comment Dispatch */
-    $('comments-dispatch').addEventListener('click', async () => {
-      if (isSkillsMode()) {
-        if (!selectedSkillId || !isSkillsEditable()) return;
-        const btn = $('comments-dispatch');
-        btn.disabled = true;
-        try {
-          const data = await apiRequest('/api/skills/comments/dispatch', {
-            method: 'POST', body: { explainerId: selectedSkillId },
-          });
-          commentListeners = data.listeners || commentListeners;
-          if (skillsData && data.listeners) {
-            skillsData.listeners = data.listeners;
-            renderSkillsHostsBadge();
-          }
-          updateDispatchBar();
-          const noun = data.openCount === 1 ? 'open comment' : 'open comments';
-          if (data.deliveredHosts > 0) {
-            notify(`Sent ${data.openCount} ${noun} to ${data.deliveredHosts} ${data.deliveredHosts === 1 ? 'host' : 'hosts'}`);
-          } else {
-            notify(`Queued ${data.openCount} ${noun} (0 hosts connected)`);
-          }
-        } catch (error) {
-          notify('Send failed: ' + errorMessage(error));
-        } finally {
-          btn.disabled = false;
-        }
-        return;
-      }
-      if (!selected || !canEdit()) return;
-      const btn = $('comments-dispatch');
-      btn.disabled = true;
-      try {
-        const data = await apiRequest('/api/pages/' + encodeURIComponent(selected.filename) + '/comments/dispatch', {
-          method: 'POST', body: {},
-        });
-        commentListeners = data.listeners || commentListeners;
-        updateDispatchBar();
-        const noun = data.openCount === 1 ? 'open comment' : 'open comments';
-        if (data.deliveredHosts > 0) {
-          notify(`Sent ${data.openCount} ${noun} to ${data.deliveredHosts} ${data.deliveredHosts === 1 ? 'host' : 'hosts'}`);
-        } else {
-          notify(`Queued ${data.openCount} ${noun} (0 hosts connected)`);
-        }
-      } catch (error) {
-        notify('Send failed: ' + errorMessage(error));
-      } finally {
-        btn.disabled = false;
-      }
     });
 
     $('viewer-version').addEventListener('click', () => { if (selected && !isSkillsMode()) openVersions(selected); });

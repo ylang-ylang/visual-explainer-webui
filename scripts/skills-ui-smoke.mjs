@@ -209,7 +209,7 @@ try {
   await page.click('#comments-toggle');
   await page.waitForSelector('#comments-panel:not([hidden])');
   assert.equal(await page.locator('#comment-composer').isVisible(), false, 'Comment composer must be hidden while locked');
-  assert.equal(await page.locator('#comments-dispatch').isVisible(), false, 'Send dispatch button must be hidden while locked');
+  assert.equal(await page.locator('#comments-dispatch').count(), 0, 'Redundant Send button must be removed from Comments UI');
   assert.equal(await page.locator('#comments-lock-note').isVisible(), true, 'Lock hint must be visible in comments drawer');
   await page.click('#comments-close');
 
@@ -422,28 +422,26 @@ try {
   await page.click('[data-close="skill-doc-dialog"]');
   await page.waitForSelector('#skill-doc-dialog', { state: 'hidden' });
 
-  // 5. Pick an element on the skill explainer, post a comment, click Send -> verify SSE once=1 listener receives dispatch!
+  // 5. Pick an element on the skill explainer, start ?once=1 listener, post a comment -> verify direct wake (no Send button)!
   await page.click('#pick-element');
   await page.waitForFunction(() => document.querySelector('#pick-element')?.getAttribute('aria-pressed') === 'true');
   const kitFrame = page.frameLocator('#preview');
   await kitFrame.locator('#kit-rule-target').click();
   await page.waitForSelector('#comments-panel:not([hidden])');
   await page.waitForSelector('#comment-anchor:not([hidden])');
+
+  const ssePromise = req('/api/skills/events?once=1&timeout=15&client=e2e-agent', { token: skillKeySecret });
+  await new Promise(r => setTimeout(r, 150));
   await page.fill('#comment-input', 'Please add dark-mode contrast note to Custom Studio Rule.');
   await page.click('#comment-submit');
   await page.waitForFunction(() => [...document.querySelectorAll('#comments-list .comment-body')].some(el => el.textContent.includes('dark-mode contrast note')));
-
-  // Start background one-shot SSE listener with ve_sk_ key, wait briefly, then click Send!
-  const ssePromise = req('/api/skills/events?events=comment.dispatch&once=1&timeout=15&client=e2e-agent', { token: skillKeySecret });
-  await new Promise(r => setTimeout(r, 150));
-  await page.waitForSelector('#comments-dispatch:not([hidden])');
-  await page.click('#comments-dispatch');
+  assert.equal(await page.locator('#comments-list .comment-actions button', { hasText: 'Send' }).count(), 0, 'Per-thread Send button must be removed');
 
   const sseEvent = await ssePromise;
-  assert.equal(sseEvent.status, 200, `Expected 200 from skills SSE dispatch, got ${sseEvent.status}: ${sseEvent.text}`);
-  assert.equal(sseEvent.data.type, 'comment.dispatch');
+  assert.equal(sseEvent.status, 200, `Expected 200 from skills SSE comment.created, got ${sseEvent.status}: ${sseEvent.text}`);
+  assert.equal(sseEvent.data.type, 'comment.created');
   assert.equal(sseEvent.data.explainerId, 'kit');
-  assert.ok(sseEvent.data.summary.includes('dark-mode contrast note'), 'Dispatched SSE event must include the picked skill comment');
+  assert.ok(sseEvent.data.thread?.body?.includes('dark-mode contrast note'), 'Woken SSE event must include the picked skill comment');
   await page.click('#comments-close');
 
   // 6. Open Skill Version History dialog -> inspect diff -> Rollback to v1!

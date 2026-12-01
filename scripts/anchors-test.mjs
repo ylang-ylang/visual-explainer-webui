@@ -59,6 +59,12 @@ if (!anchorsMod || !parserMod) {
         <svg class="ve-flow" viewBox="0 0 600 200">
           <defs><marker id="arrow"><path d="M0 0 L6 3 L0 6 Z"/></marker></defs>
           <g class="ve-e" id="pure-edge"><path d="M10 10 H100"/></g>
+          <rect class="ve-bnd" x="4" y="4" width="320" height="72" rx="6"/>
+          <text class="ve-bnd-t" x="14" y="18">Edge Ingress Zone</text>
+          <g id="bnd-storage">
+            <rect class="ve-bnd" x="340" y="4" width="240" height="150" rx="6"/>
+            <text class="ve-bnd-t" x="352" y="18">Persistence Zone</text>
+          </g>
           <g class="ve-n" id="node-edge" data-ref="EdgeProxy">
             <rect x="10" y="20" width="120" height="40"/>
             <text>Edge Proxy</text>
@@ -166,9 +172,14 @@ if (!anchorsMod || !parserMod) {
     assert.equal(anchors.some(a => a.id === 'arrow'), false, '<defs> children must be skipped');
     assert.equal(anchors.some(a => a.id === 'bridge-el'), false, 'Bridge UI elements must be skipped');
 
-    // 7. aria-label, figcaption, table rows, blockquote, pre, headings all captured
+    // 7. aria-label, figcaption, table rows, blockquote, pre, headings, and SVG boundary boxes all captured
     assert.equal(anchors.find(a => a.id === 'custom-callout')?.label, 'Hot Write Path');
     assert.equal(anchors.find(a => a.id === 'fig-flow')?.label, 'End-to-end cache lookup and write-through path');
+    const flatBnd = anchors.find(a => a.tag === 'rect' && a.label === 'Edge Ingress Zone');
+    assert.ok(flatBnd, `Expected flat rect.ve-bnd anchor labeled Edge Ingress Zone, got ${JSON.stringify(anchors)}`);
+    const groupedBnd = anchors.find(a => a.id === 'bnd-storage');
+    assert.ok(groupedBnd && groupedBnd.tag === 'g' && groupedBnd.label === 'Persistence Zone', `Expected grouped boundary <g>, got ${JSON.stringify(groupedBnd)}`);
+    assert.equal(anchors.filter(a => a.label === 'Persistence Zone').length, 1, 'Grouped boundary must not duplicate inner rect.ve-bnd');
     assert.ok(anchors.some(a => a.tag === 'tr' && a.label.includes('L2 NVMe')));
     assert.ok(anchors.some(a => a.tag === 'blockquote' && a.label.includes('bounded staleness')));
     assert.ok(anchors.some(a => a.tag === 'pre' && a.label.includes('quorum')));
@@ -271,5 +282,6 @@ if (!anchorsMod || !parserMod) {
       assert.equal(matched.length, 1, `Selector ${anchor.selector} must uniquely match 1 element in overview.html`);
     }
     assert.ok(anchors.some(a => a.child === 'bootstrap-prompt' && a.tag === 'g'));
+    assert.ok(anchors.some(a => a.tag === 'rect' && a.label.includes('L1 接入层')), 'overview.html flat rect.ve-bnd boundaries must be extracted');
   });
 }

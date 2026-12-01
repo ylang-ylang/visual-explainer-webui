@@ -265,7 +265,7 @@ try {
     assert.equal(await sysBranch.count(), 1, 'system.html + system/ must merge into one Wiki parent branch');
     assert.equal(await page.locator(`.folder[data-entity-id="${archId}"][data-path="system"]`).count(), 0, 'Merged folder must not render twice');
     assert.equal(await sysBranch.locator(`> .wiki-parent-row > .report[data-filename="${sys.page.filename}"]`).count(), 1);
-    assert.equal(await sysBranch.locator(`> .wiki-parent-row > .report .wiki-count`).innerText(), '3');
+    assert.equal(await sysBranch.locator(`> .wiki-parent-row > .report .wiki-count`).count(), 0, 'Clutter .wiki-count numbers must be removed from page rows');
     // Nested Wiki parent: api-gateway + api-gateway/
     const gwBranch = sysBranch.locator(`.wiki-branch[data-entity-id="${archId}"][data-path="system/api-gateway"]`);
     assert.equal(await gwBranch.count(), 1, 'api-gateway.html + api-gateway/ must merge recursively');
@@ -544,7 +544,7 @@ try {
     const entityBranch = page.locator(`.wiki-branch[data-entity-id="${archId}"][data-path="dgl-entity"]`);
     assert.equal(await entityBranch.count(), 1, 'Leaf page dgl-entity must become a .wiki-branch automatically');
     assert.equal(await entityBranch.getAttribute('data-open'), 'true', 'Target page branch must auto-expand on drop');
-    assert.equal(await entityBranch.locator('> .wiki-parent-row > .report .wiki-count').innerText(), '2');
+    assert.equal(await entityBranch.locator('> .wiki-parent-row > .report .wiki-count').count(), 0, 'Clutter .wiki-count numbers must not render');
     assert.equal(await entityBranch.locator(`.report[data-filename="${step1.page.filename}"]`).count(), 1);
     assert.equal(await entityBranch.locator(`.report[data-filename="${step2.page.filename}"]`).count(), 1);
 

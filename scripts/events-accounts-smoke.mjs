@@ -268,15 +268,32 @@ try {
     assert.ok(payloadText.includes('zero idle tokens') && payloadText.includes('key_expired') && payloadText.includes('--after <eventId>'), 'Copied File API prompt must instruct zero-idle-token watch.sh lifecycle and stop rules');
     await ownerPage.click('[data-close="api-dialog"]');
 
-    // Open comments panel -> verify 1 host & Send button -> click Send with parallel ?once=1 listener
+    // Open comments panel -> verify 1 host & NO redundant Send button -> posting a comment directly wakes ?once=1 + SSE!
     await ownerPage.click('#comments-toggle');
     await ownerPage.waitForSelector('#comments-panel:not([hidden])');
     await ownerPage.waitForFunction(() => document.querySelector('#comments-hosts-text')?.textContent === '1 host');
-    assert.equal(await ownerPage.locator('#comments-dispatch').isVisible(), true);
+    assert.equal(await ownerPage.locator('#comments-dispatch').count(), 0, 'Redundant Send button must be removed from Comments UI');
 
-    const oncePromise = req(`/api/entities/${folderA.id}/events?path=report.html&events=comment.dispatch&once=1&timeout=15&client=oneshot`, { token: keyA });
+    const onceCreatedPromise = req(`/api/entities/${folderA.id}/events?path=report.html&once=1&timeout=15&client=oneshot`, { token: keyA });
     await new Promise(r => setTimeout(r, 120));
-    await ownerPage.click('#comments-dispatch');
+    await ownerPage.fill('#comment-input', 'Direct post wakes watcher immediately.');
+    await ownerPage.click('#comment-submit');
+
+    const [onceCreatedRes, sse1Created, sse2Created] = await Promise.all([
+      onceCreatedPromise,
+      sse1.waitFor(e => e.event === 'comment.created' && e.data?.thread?.body === 'Direct post wakes watcher immediately.'),
+      sse2.waitFor(e => e.event === 'comment.created' && e.data?.thread?.body === 'Direct post wakes watcher immediately.'),
+    ]);
+    assert.equal(onceCreatedRes.status, 200);
+    assert.equal(onceCreatedRes.data.type, 'comment.created');
+    assert.equal(sse1Created.id, onceCreatedRes.data.id);
+    assert.equal(sse2Created.id, onceCreatedRes.data.id);
+
+    // Backend POST /dispatch API remains backwards-compatible for direct API callers
+    const oncePromise = req(`/api/entities/${folderA.id}/events?path=report.html&events=comment.dispatch&once=1&timeout=15&client=oneshot-dispatch`, { token: keyA });
+    await new Promise(r => setTimeout(r, 120));
+    const dispatchApiRes = await req(`/api/pages/${encodeURIComponent(filename)}/comments/dispatch`, { method: 'POST', body: {} });
+    assert.equal(dispatchApiRes.status, 200);
 
     const [onceRes, sse1Dispatch, sse2Dispatch] = await Promise.all([
       oncePromise,
@@ -285,7 +302,7 @@ try {
     ]);
     assert.equal(onceRes.status, 200);
     assert.equal(onceRes.data.type, 'comment.dispatch');
-    assert.equal(onceRes.data.openCount, 1);
+    assert.equal(onceRes.data.openCount, 2);
     assert.ok(onceRes.data.summary.includes('Check the 50ms budget.'));
     assert.equal(sse1Dispatch.id, onceRes.data.id);
     assert.equal(sse2Dispatch.id, onceRes.data.id);

@@ -224,6 +224,95 @@ function headingTrailFor(index, el) {
   return stack.map(item => item.text).slice(0, MAX_HEADINGS);
 }
 
+function elementChildren(node) {
+  return (node?.childNodes || []).filter(c => c.nodeType === 1);
+}
+
+function isBoundaryRect(el) {
+  return Boolean(el && el.nodeType === 1 && tagOf(el) === 'rect' && hasClass(el, 've-bnd'));
+}
+
+function isBoundaryTitle(el) {
+  return Boolean(el && el.nodeType === 1 && tagOf(el) === 'text' && hasClass(el, 've-bnd-t'));
+}
+
+function isCleanBoundaryGroup(el) {
+  if (!el || el.nodeType !== 1 || tagOf(el) !== 'g' || hasClass(el, 've-n') || isBridgeEl(el)) return false;
+  const bnds = (el.querySelectorAll?.('rect.ve-bnd') || []).filter(n => !isBridgeEl(n));
+  if (bnds.length !== 1) return false;
+  const kids = elementChildren(el);
+  return kids.length > 0 && kids.every(c => c === bnds[0] || isBoundaryTitle(c) || tagOf(c) === 'title');
+}
+
+function parseSvgNum(el, attr) {
+  const raw = el?.getAttribute?.(attr);
+  if (raw === undefined || raw === null || raw === '') return NaN;
+  const n = Number.parseFloat(String(raw));
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function findAncestorTag(el, targetTag) {
+  let cur = el?.parentNode;
+  while (cur && cur.nodeType === 1) {
+    if (tagOf(cur) === targetTag) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function findBoundaryTitleNode(rect) {
+  if (!isBoundaryRect(rect)) return null;
+  const parent = rect.parentNode;
+  if (isCleanBoundaryGroup(parent)) {
+    const inside = elementChildren(parent).find(c => isBoundaryTitle(c) && !isBridgeEl(c));
+    if (inside) return inside;
+  }
+  if (parent && parent.nodeType === 1) {
+    const siblings = elementChildren(parent);
+    const idx = siblings.indexOf(rect);
+    if (idx >= 0) {
+      const next = siblings[idx + 1];
+      if (next && isBoundaryTitle(next) && !isBridgeEl(next)) return next;
+    }
+  }
+  const svg = findAncestorTag(rect, 'svg');
+  if (!svg) return null;
+  const rx = parseSvgNum(rect, 'x');
+  const ry = parseSvgNum(rect, 'y');
+  const rw = parseSvgNum(rect, 'width');
+  const rh = parseSvgNum(rect, 'height');
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rw) || !Number.isFinite(rh) || rw <= 0 || rh <= 0) {
+    return null;
+  }
+  const allRects = (svg.querySelectorAll?.('rect.ve-bnd') || []).filter(n => !isBridgeEl(n));
+  const titles = (svg.querySelectorAll?.('text.ve-bnd-t') || []).filter(n => !isBridgeEl(n));
+  const slop = 12;
+  for (const title of titles) {
+    const tx = parseSvgNum(title, 'x');
+    const ty = parseSvgNum(title, 'y');
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+    if (tx < rx - slop || tx > rx + rw + slop || ty < ry - slop || ty > ry + rh + slop) continue;
+    let smallest = rect;
+    let smallestArea = rw * rh;
+    for (const other of allRects) {
+      const ox = parseSvgNum(other, 'x');
+      const oy = parseSvgNum(other, 'y');
+      const ow = parseSvgNum(other, 'width');
+      const oh = parseSvgNum(other, 'height');
+      if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(ow) || !Number.isFinite(oh) || ow <= 0 || oh <= 0) continue;
+      if (tx >= ox - slop && tx <= ox + ow + slop && ty >= oy - slop && ty <= oy + oh + slop) {
+        const area = ow * oh;
+        if (area < smallestArea) {
+          smallestArea = area;
+          smallest = other;
+        }
+      }
+    }
+    if (smallest === rect) return title;
+  }
+  return null;
+}
+
 function labelOf(el) {
   if (!el || el.nodeType !== 1) return '';
   const directAttr = cleanWs(
@@ -232,6 +321,14 @@ function labelOf(el) {
     || el.getAttribute?.('data-ref')
   );
   if (directAttr) return trimChars(directAttr, MAX_LABEL_LEN);
+
+  if (isBoundaryRect(el)) {
+    const bndTitle = findBoundaryTitleNode(el);
+    if (bndTitle) {
+      const bndText = extractCleanText(bndTitle);
+      if (bndText) return trimChars(bndText, MAX_LABEL_LEN);
+    }
+  }
 
   const tag = tagOf(el);
   if (tag !== 'h1' && tag !== 'h2' && tag !== 'h3' && tag !== 'h4') {
@@ -251,7 +348,7 @@ function labelOf(el) {
 function isPureSvgConnector(el, inSvg, text, ariaLabel, dataLabel, ref, child) {
   if (!inSvg) return false;
   if (text || ariaLabel || dataLabel || ref || child) return false;
-  return hasClass(el, 've-e') || hasClass(el, 've-axis') || hasClass(el, 've-bnd');
+  return hasClass(el, 've-e') || hasClass(el, 've-axis');
 }
 
 function isPickableAnchor(el, inSvg) {
@@ -264,6 +361,8 @@ function isPickableAnchor(el, inSvg) {
 
   if (inSvg) {
     if (tag === 'g' && hasClass(el, 've-n')) return true;
+    if (isCleanBoundaryGroup(el)) return true;
+    if (isBoundaryRect(el)) return !isCleanBoundaryGroup(el.parentNode);
     if (hasRef || hasChild) return true;
     if (tag === 'g' && Boolean(id)) return true;
     return false;
@@ -302,8 +401,9 @@ export function extractPageAnchors(renderedHtml, { limit = DEFAULT_ANCHOR_LIMIT 
       const child = cleanWs(node.getAttribute?.('data-ve-child'));
       const id = (node.getAttribute?.('id') || '').trim();
       const text = extractCleanText(node);
+      const label = labelOf(node);
 
-      const emptyAnonymous = !text && !ariaLabel && !dataLabel && !ref && !veLink && !child && !id;
+      const emptyAnonymous = !text && !label && !ariaLabel && !dataLabel && !ref && !veLink && !child && !id;
       if (!emptyAnonymous && !isPureSvgConnector(node, inSvg, text, ariaLabel, dataLabel, ref, veLink || child)) {
         const selector = computeUniqueSelector(doc, node);
         if (selector && !seenSelectors.has(selector)) {
@@ -311,7 +411,7 @@ export function extractPageAnchors(renderedHtml, { limit = DEFAULT_ANCHOR_LIMIT 
           const item = {
             selector,
             tag,
-            label: labelOf(node),
+            label,
             ...(ref ? { ref } : {}),
             ...(veLink ? { link: veLink } : {}),
             ...(child ? { child } : {}),
