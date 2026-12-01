@@ -2700,6 +2700,8 @@
     let commentsRequest = null;
     let openReplyBoxId = null;
     let openEditBoxId = null;
+    let flashThreadId = '';
+    let flashTimer = 0;
     let resolvedExpanded = false;
     let commentListeners = null;
     let listenersPollTimer = null;
@@ -6135,6 +6137,10 @@
         }
       }
       container.replaceChildren(fragment);
+      if (flashThreadId) {
+        const flashed = container.querySelector(`[data-thread-id="${CSS.escape(flashThreadId)}"]`);
+        if (flashed) flashed.classList.add('flash');
+      }
     }
 
     async function copyFieldText(input, button) {
@@ -6557,12 +6563,18 @@
         if (canEdit()) openDraft();
         else requireAdmin(openDraft);
       } else if (event.data.type === 've-comment:select' && hasActiveTarget()) {
+        flashThreadId = String(event.data.id || '');
+        clearTimeout(flashTimer);
+        flashTimer = setTimeout(() => {
+          const prev = flashThreadId;
+          flashThreadId = '';
+          if (prev) $('comments-list').querySelector(`[data-thread-id="${CSS.escape(prev)}"]`)?.classList.remove('flash');
+        }, 1600);
         setCommentsPanel(true);
-        const card = $('comments-list').querySelector(`[data-thread-id="${CSS.escape(event.data.id)}"]`);
+        const card = $('comments-list').querySelector(`[data-thread-id="${CSS.escape(flashThreadId)}"]`);
         if (card) {
           card.scrollIntoView({ behavior: 'smooth', block: 'center' });
           card.classList.add('flash');
-          setTimeout(() => card.classList.remove('flash'), 1600);
         }
       } else if (event.data.type === 've-wiki:hover') {
         const filename = typeof event.data.filename === 'string' ? event.data.filename : '';

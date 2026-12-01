@@ -37,6 +37,7 @@ docker run --detach --name "$name" --publish "127.0.0.1:$port:$port" \
   --env "PUBLIC_URL=$base" --env "PORT=$port" \
   --env VISUAL_EXPLAINER_OUTPUT_DIR=/data --env TOKEN_FILE=/run/secrets/api_token \
   --env GIT_HISTORY_REMOTE=/history-remote/repo.git \
+  --env GIT_HISTORY_PUSH_SYNC=1 \
   --mount "type=bind,src=$fixture/data,dst=/data" \
   --mount "type=bind,src=$fixture/remote,dst=/history-remote" \
   --mount "type=bind,src=$fixture/token,dst=/run/secrets/api_token,readonly" \
@@ -45,9 +46,9 @@ docker run --detach --name "$name" --publish "127.0.0.1:$port:$port" \
 wait_ready() {
   docker exec "$name" node --input-type=module -e '
     import { setTimeout } from "node:timers/promises";
-    for (let n = 0; n < 90; n++) {
+    for (let n = 0; n < 200; n++) {
       try { const r = await fetch(new URL("/health", process.env.PUBLIC_URL)); if (r.ok && await r.text() === "ok") process.exit(0); } catch {}
-      await setTimeout(500);
+      await setTimeout(200);
     }
     throw new Error("Disposable original-API fixture did not become healthy");'
 }

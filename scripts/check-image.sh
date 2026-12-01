@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-node --test scripts/catalog-test.mjs scripts/events-test.mjs scripts/accounts-test.mjs
+node --test scripts/catalog-test.mjs scripts/history-test.mjs scripts/events-test.mjs scripts/accounts-test.mjs
 fixture=$(mktemp -d)
 name="ve-wrapper-check-$(node -e 'console.log(require("node:crypto").randomBytes(6).toString("hex"))')"
 image="${VE_CHECK_IMAGE:-${name}:local}"
@@ -61,6 +61,7 @@ docker run --detach --name "$name" --publish "127.0.0.1:${port}:${port}" --env "
   --env VISUAL_EXPLAINER_OUTPUT_DIR=/data \
   --env TOKEN_FILE=/run/secrets/api_token \
   --env GIT_HISTORY_REMOTE=/history-remote/repo.git \
+  --env GIT_HISTORY_PUSH_SYNC=1 \
   --mount "type=bind,src=$fixture/data,dst=/data" \
   --mount "type=bind,src=$fixture/remote,dst=/history-remote" \
   --mount "type=bind,src=$fixture/token,dst=/run/secrets/api_token,readonly" \
@@ -111,6 +112,7 @@ docker run --detach --name "$name" --publish "127.0.0.1:${port}:${port}" --env "
   --env VISUAL_EXPLAINER_OUTPUT_DIR=/data \
   --env TOKEN_FILE=/run/secrets/api_token \
   --env GIT_HISTORY_REMOTE=/history-remote/repo.git \
+  --env GIT_HISTORY_PUSH_SYNC=1 \
   --mount "type=bind,src=$fixture/empty/data,dst=/data" \
   --mount "type=bind,src=$fixture/empty/remote,dst=/history-remote" \
   --mount "type=bind,src=$fixture/token,dst=/run/secrets/api_token,readonly" \
@@ -168,6 +170,7 @@ docker run --detach --name "$name" --publish "127.0.0.1:${port}:${port}" --env "
   --env VISUAL_EXPLAINER_OUTPUT_DIR=/data \
   --env TOKEN_FILE=/run/secrets/api_token \
   --env GIT_HISTORY_REMOTE=/history-remote/repo.git \
+  --env GIT_HISTORY_PUSH_SYNC=1 \
   --mount "type=bind,src=$fixture/projected/data,dst=/data" \
   --mount "type=bind,src=$fixture/projected/remote,dst=/history-remote" \
   --mount "type=bind,src=$fixture/token,dst=/run/secrets/api_token,readonly" \

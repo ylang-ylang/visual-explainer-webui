@@ -47,7 +47,17 @@ const accounts = await createAccounts(outputDir);
 const shares = await createShares(outputDir);
 const events = createEventHub({ initialEventId: Date.now() * 1000 });
 const skillEvents = createEventHub({ initialEventId: Date.now() * 1000 });
-const history = await createHistory(outputDir, catalog);
+let inFlightRender = null;
+let renderQueueTail = Promise.resolve();
+function runRender(operation) {
+  const result = renderQueueTail.then(operation);
+  renderQueueTail = result.catch(() => {});
+  return result;
+}
+const skillThumbPending = new Map();
+const history = await createHistory(outputDir, catalog, {
+  getInFlightRender: () => inFlightRender,
+});
 await catalog.run(() => history.snapshot('Snapshot existing pages'));
 
 const sessionCookies = {
@@ -920,6 +930,7 @@ async function saveSource(filename, bytes) {
   } finally { await rm(temporary, { force: true }).catch(() => console.error('Source temporary cleanup failed')); }
 }
 async function readPage(filename) {
+  if (inFlightRender?.isNew && filename === inFlightRender.filename) return null;
   let handle;
   try {
     handle = await open(join(outputDir, filename), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -958,6 +969,9 @@ async function requirePage(filename) {
 // flat files are staged; no directory, generic image, font or credential is a target.
 async function deletePage(filename) {
   pageFilename(filename);
+  if (inFlightRender?.filename === filename) {
+    throw new ApiError(409, 'Page is currently being rendered; retry shortly');
+  }
   const names = await readdir(outputDir);
   const companions = sourcePairs(names).get(filename) ?? [];
   const stem = filename.replace(/\.html?$/i, '');
@@ -1047,6 +1061,7 @@ async function listPages() {
   const pages = [];
   for (const entry of await readdir(outputDir, { withFileTypes: true })) {
     if (!entry.isFile() || entry.name.startsWith('__skill-render-') || !/\.html?$/i.test(entry.name) || /\.src\.html?$/i.test(entry.name)) continue;
+    if (inFlightRender?.isNew && entry.name === inFlightRender.filename) continue;
     const page = await readPage(entry.name);
     if (page) pages.push(page);
   }
@@ -1140,6 +1155,7 @@ function scopedPage(page, id) {
 const upstream = new Client({ name: 'visual-explainer-webui-bridge', version: bridgeVersion });
 let stopping = false;
 upstream.onclose = () => { if (!stopping) process.exit(1); };
+const upstreamWidths = process.env.VISUAL_EXPLAINER_WIDTHS?.trim();
 await upstream.connect(new StdioClientTransport({
   command: process.execPath,
   args: [join(upstreamDir, 'plugins/visual-explainer/mcp/server.mjs')],
@@ -1150,6 +1166,7 @@ await upstream.connect(new StdioClientTransport({
     PLAYWRIGHT_BROWSERS_PATH: '/opt/browsers',
     VISUAL_EXPLAINER_OUTPUT_DIR: outputDir,
     VISUAL_EXPLAINER_RUN_MODELS: '0',
+    ...(upstreamWidths && /^[\d,\s]+$/.test(upstreamWidths) ? { VISUAL_EXPLAINER_WIDTHS: upstreamWidths } : {}),
   },
   stderr: 'inherit',
 }));
@@ -1375,53 +1392,112 @@ async function renderSkillExplainerLocked(explainerId, sourceHtml) {
   }
 }
 
-async function renderLocked(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }, location = null, sourceBytes = null, note = '') {
-  fields(args, ['filename', 'html', 'entityId', 'note'], ['filename', 'html']);
-  const publishNote = cleanNote(note || args.note);
-  if (typeof args.filename !== 'string' || typeof args.html !== 'string' || !args.html.length) throw new ApiError(400, 'Send filename and nonempty html strings');
-  if (apiFilename) canonicalFilename(args.filename);
-  if (Object.hasOwn(args, 'entityId') && args.entityId !== null) catalog.entity(args.entityId);
-  // Mirror upstream's documented basename normalization only to preflight
-  // collisions before it writes. The returned guarded path remains authoritative.
-  let predicted = args.filename.replace(/^@/, '').trim();
-  if (predicted.includes('/') || predicted.includes('\\') || /\p{Cc}/u.test(predicted) || !predicted) throw new ApiError(400, 'filename must be a nonempty basename');
-  if (!/\.html?$/i.test(predicted)) predicted += '.html';
-  predicted = predicted.replace(/\.src(\.html?)$/i, '$1');
-  pageFilename(predicted);
-  const before = await readPage(predicted);
-  const assigned = location ? location.entityId : (Object.hasOwn(args, 'entityId') ? args.entityId : catalog.assignment(predicted));
-  const logical = location?.path ?? (assigned === null && catalog.assignment(predicted) !== null ? predicted : catalog.location(predicted).path);
-  if (!before) logicalPath(logical, true);
-  if (assigned === null) await requireRootNameFree(logical, predicted);
-  catalog.validateLocation(predicted, assigned, logical);
-  await readSource(predicted, true);
-  const result = await upstream.callTool({ ...params, arguments: { filename: predicted, html: args.html, open: false } }, undefined, { timeout: 180000 });
-  if (result.isError) return { render: result };
-  const path = result.structuredContent?.path;
-  if (typeof path !== 'string' || resolve(path) !== join(outputDir, basename(path))) throw new Error('Upstream returned a path outside the output directory');
-  const filename = pageFilename(basename(path));
-  if (filename !== predicted || (apiFilename && filename !== args.filename)) throw new Error('Upstream changed the expected output filename');
-  await readSource(filename);
-  await saveSource(filename, sourceBytes ?? Buffer.from(args.html));
-  const renderedBytes = await regularBytes(filename);
-  if (renderedBytes) await captureThumbnails(renderedBytes.toString('utf8'), filename);
-  else await removeThumbs(filename);
-  await catalog.assign(filename, assigned, logical);
-  const revision = await history.snapshot(publishNote ? `Publish page ${filename}: ${publishNote}` : `Publish page ${filename}`);
-  const latest = await history.latestVersion(filename);
-  const page = await requirePage(filename);
-  const open = comments.list(filename, { status: 'open' }).threads;
-  const commentsUrl = new URL(`/api/pages/${encodeURIComponent(filename)}/comments`, publicUrl).href;
-  result.structuredContent = { ...result.structuredContent, url: page.url, entityId: assigned };
-  result.content.push({ type: 'text', text: `View: ${page.url}\nThis link grants read access to this page. Reusing the filename replaces it; use unique filenames for immutable reports.` });
-  return {
-    page, render: result, created: !before, revision,
-    version: latest ? { number: latest.version, label: latest.label, revision: latest.revision, note: latest.note } : null,
-    commentsUrl, openComments: open,
-  };
+async function cleanupNewRenderArtifacts(filename) {
+  const stem = filename.replace(/\.html?$/i, '');
+  const sheetPattern = new RegExp(`^${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.sheet(?:-\\d+)?\\.png$`);
+  const names = await readdir(outputDir).catch(() => []);
+  const targets = new Set([filename, sourceFilename(filename), ...thumbFilenames(filename)]);
+  for (const name of names) {
+    if (sheetPattern.test(name)) targets.add(name);
+  }
+  for (const name of targets) {
+    await rm(join(outputDir, name), { force: true }).catch(() => {});
+  }
+}
+
+async function renderQueued(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }, location = null, sourceBytes = null, note = '', { preflight = null } = {}) {
+  return runRender(async () => {
+    // Step 1 (inside catalog.run, ~1ms): validate filename/location/collisions before Chromium runs.
+    const prep = await catalog.run(async () => {
+      const resolved = preflight ? await preflight() : {};
+      const targetArgs = resolved.args ?? args;
+      const targetLocation = resolved.location ?? location;
+      fields(targetArgs, ['filename', 'html', 'entityId', 'note'], ['filename', 'html']);
+      const targetNote = cleanNote(resolved.note ?? note ?? targetArgs.note);
+      if (typeof targetArgs.filename !== 'string' || typeof targetArgs.html !== 'string' || !targetArgs.html.length) {
+        throw new ApiError(400, 'Send filename and nonempty html strings');
+      }
+      if (apiFilename) canonicalFilename(targetArgs.filename);
+      if (Object.hasOwn(targetArgs, 'entityId') && targetArgs.entityId !== null) catalog.entity(targetArgs.entityId);
+      // Mirror upstream's documented basename normalization only to preflight
+      // collisions before it writes. The returned guarded path remains authoritative.
+      let predicted = targetArgs.filename.replace(/^@/, '').trim();
+      if (predicted.includes('/') || predicted.includes('\\') || /\p{Cc}/u.test(predicted) || !predicted) {
+        throw new ApiError(400, 'filename must be a nonempty basename');
+      }
+      if (!/\.html?$/i.test(predicted)) predicted += '.html';
+      predicted = predicted.replace(/\.src(\.html?)$/i, '$1');
+      pageFilename(predicted);
+      const before = await readPage(predicted);
+      const assigned = targetLocation ? targetLocation.entityId : (Object.hasOwn(targetArgs, 'entityId') ? targetArgs.entityId : catalog.assignment(predicted));
+      const logical = targetLocation?.path ?? (assigned === null && catalog.assignment(predicted) !== null ? predicted : catalog.location(predicted).path);
+      if (!before) logicalPath(logical, true);
+      if (assigned === null) await requireRootNameFree(logical, predicted);
+      catalog.validateLocation(predicted, assigned, logical);
+      await readSource(predicted, true);
+      inFlightRender = { filename: predicted, isNew: !before };
+      return {
+        predicted,
+        before,
+        targetArgs,
+        targetLocation,
+        targetNote,
+        extra: resolved.extra ?? null,
+      };
+    });
+
+    try {
+      // Step 2 (OUTSIDE catalog.run, serialized inside renderQueue): Chromium render + thumbnails.
+      const result = await upstream.callTool({ ...params, arguments: { filename: prep.predicted, html: prep.targetArgs.html, open: false } }, undefined, { timeout: 180000 });
+      if (result.isError) return { render: result, extra: prep.extra };
+      const path = result.structuredContent?.path;
+      if (typeof path !== 'string' || resolve(path) !== join(outputDir, basename(path))) throw new Error('Upstream returned a path outside the output directory');
+      const filename = pageFilename(basename(path));
+      if (filename !== prep.predicted || (apiFilename && filename !== prep.targetArgs.filename)) throw new Error('Upstream changed the expected output filename');
+      const renderedBytes = await regularBytes(filename);
+      if (renderedBytes) await captureThumbnails(renderedBytes.toString('utf8'), filename);
+      else await removeThumbs(filename);
+
+      // Step 3 (inside catalog.run, ~20ms): re-validate destination, saveSource, assign, local commit + async push.
+      return await catalog.run(async () => {
+        const assigned = prep.targetLocation
+          ? prep.targetLocation.entityId
+          : (Object.hasOwn(prep.targetArgs, 'entityId') ? prep.targetArgs.entityId : catalog.assignment(filename));
+        const logical = prep.targetLocation?.path
+          ?? (assigned === null && catalog.assignment(filename) !== null ? filename : catalog.location(filename).path);
+        try {
+          if (assigned !== null) catalog.entity(assigned);
+          if (!prep.before) logicalPath(logical, true);
+          if (assigned === null) await requireRootNameFree(logical, filename);
+          catalog.validateLocation(filename, assigned, logical);
+          await readSource(filename);
+          await saveSource(filename, sourceBytes ?? Buffer.from(prep.targetArgs.html));
+          await catalog.assign(filename, assigned, logical);
+        } catch (error) {
+          if (!prep.before) await cleanupNewRenderArtifacts(filename);
+          throw error;
+        }
+        inFlightRender = null;
+        const revision = await history.snapshot(prep.targetNote ? `Publish page ${filename}: ${prep.targetNote}` : `Publish page ${filename}`);
+        const latest = await history.latestVersion(filename);
+        const page = await requirePage(filename);
+        const open = comments.list(filename, { status: 'open' }).threads;
+        const commentsUrl = new URL(`/api/pages/${encodeURIComponent(filename)}/comments`, publicUrl).href;
+        result.structuredContent = { ...result.structuredContent, url: page.url, entityId: assigned };
+        result.content.push({ type: 'text', text: `View: ${page.url}\nThis link grants read access to this page. Reusing the filename replaces it; use unique filenames for immutable reports.` });
+        return {
+          page, render: result, created: !prep.before, revision, extra: prep.extra,
+          version: latest ? { number: latest.version, label: latest.label, revision: latest.revision, note: latest.note } : null,
+          commentsUrl, openComments: open,
+        };
+      });
+    } finally {
+      inFlightRender = null;
+    }
+  });
 }
 function renderHtml(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }) {
-  return catalog.run(() => renderLocked(args, apiFilename, params));
+  return renderQueued(args, apiFilename, params);
 }
 function requireRender(result) {
   if (result.render.isError) throw new ApiError(400, result.render.content.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'Rendering failed');
@@ -1520,13 +1596,11 @@ const http = createServer(async (req, res) => {
       if (parts.length !== 5) throw new ApiError(404, 'Not found');
       const filename = pageFilename(decodeSegment(parts[3])), revision = parts[4];
       if (!equal(parts[2], versionSignature(filename, revision))) throw new ApiError(404, 'Not found');
-      return await catalog.run(async () => {
-        const saved = await history.version(filename, revision);
-        const body = req.method === 'HEAD' ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(saved.rendered) : saved.rendered);
-        res.setHeader('Content-Security-Policy', 'sandbox allow-scripts; frame-ancestors \'self\'');
-        res.setHeader('Referrer-Policy', 'no-referrer');
-        return send(res, 200, body, 'text/html; charset=utf-8');
-      });
+      const saved = await history.version(filename, revision);
+      const body = req.method === 'HEAD' ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(saved.rendered) : saved.rendered);
+      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts; frame-ancestors \'self\'');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      return send(res, 200, body, 'text/html; charset=utf-8');
     }
     if (url.pathname.startsWith('/s/') && ['GET', 'HEAD'].includes(req.method)) {
       const parts = url.pathname.split('/');
@@ -1626,28 +1700,26 @@ const http = createServer(async (req, res) => {
       if (apiParts.length === 3 && apiParts[0] === 'entities' && apiParts[2] === 'events' && req.method === 'GET') {
         if (req.headers.origin && req.headers.origin !== publicUrl.origin) throw new ApiError(403, 'Unexpected Origin');
         const id = apiParts[1];
-        const subTarget = await catalog.run(async () => {
-          const auth = identity(req);
-          const allowed = (auth.role === 'agent' && id === auth.entityId) || auth.role === 'admin' || auth.role === 'user';
-          if (!allowed) throw new ApiError(403, 'Entity-scoped access only');
-          catalog.entity(id);
-          const rawPath = url.searchParams.get('path');
-          let filename = null;
-          let path = '';
-          if (rawPath) {
-            path = logicalPath(rawPath, true);
-            filename = catalog.find(id, path);
-            if (!filename) throw new ApiError(404, 'File not found');
-            await requirePage(filename);
-          }
-          return {
-            entityId: id,
-            filename,
-            path,
-            tokenId: auth.tokenId ?? (auth.accountId && !auth.builtIn ? `account:${auth.accountId}` : null),
-            expiresAt: auth.expiresAt ?? null,
-          };
-        });
+        const auth = identity(req);
+        const allowed = (auth.role === 'agent' && id === auth.entityId) || auth.role === 'admin' || auth.role === 'user';
+        if (!allowed) throw new ApiError(403, 'Entity-scoped access only');
+        catalog.entity(id);
+        const rawPath = url.searchParams.get('path');
+        let filename = null;
+        let path = '';
+        if (rawPath) {
+          path = logicalPath(rawPath, true);
+          filename = catalog.find(id, path);
+          if (!filename) throw new ApiError(404, 'File not found');
+          await requirePage(filename);
+        }
+        const subTarget = {
+          entityId: id,
+          filename,
+          path,
+          tokenId: auth.tokenId ?? (auth.accountId && !auth.builtIn ? `account:${auth.accountId}` : null),
+          expiresAt: auth.expiresAt ?? null,
+        };
         const onceRaw = (url.searchParams.get('once') ?? '').trim().toLowerCase();
         const once = onceRaw === '1' || onceRaw === 'true';
         events.subscribe(req, res, {
@@ -1666,7 +1738,12 @@ const http = createServer(async (req, res) => {
         });
         return;
       }
-      return await catalog.run(async () => {
+      const isRenderRoute =
+        (apiParts[0] === 'entities' && apiParts[2] === 'files' && apiParts.length >= 4 && req.method === 'PUT') ||
+        (apiParts[0] === 'pages' && apiParts.length === 2 && req.method === 'PUT') ||
+        (apiParts[0] === 'pages' && apiParts[2] === 'restore' && apiParts.length === 3 && req.method === 'POST') ||
+        (apiParts[0] === 'skills' && apiParts[1] === 'explainers' && apiParts.length >= 3 && req.method === 'PUT');
+      const runApi = async () => {
         const auth = identity(req);
         const parts = apiParts;
         const isWorkspaceMember = auth.role === 'admin' || auth.role === 'user';
@@ -1812,7 +1889,14 @@ const http = createServer(async (req, res) => {
               const renderedHtml = skills.getExplainerHtml(explainerId);
               let bytes = await skills.readThumb(explainerId, theme);
               if (bytes === null) {
-                await captureSkillThumbnails(renderedHtml, explainerId);
+                let pending = skillThumbPending.get(explainerId);
+                if (!pending) {
+                  pending = runRender(() => captureSkillThumbnails(renderedHtml, explainerId)).finally(() => {
+                    skillThumbPending.delete(explainerId);
+                  });
+                  skillThumbPending.set(explainerId, pending);
+                }
+                await pending;
                 bytes = await skills.readThumb(explainerId, theme);
                 if (bytes === null && theme === 'dark') bytes = await skills.readThumb(explainerId, 'light');
               }
@@ -1847,23 +1931,34 @@ const http = createServer(async (req, res) => {
               const skillHash = req.headers['x-ve-skill-hash'] ?? url.searchParams.get('skillHash');
               const coversInput = req.headers['x-ve-covers'] ?? url.searchParams.get('covers');
               const note = cleanNote(url.searchParams.get('note') ?? req.headers['x-ve-note']);
-              const verified = skills.verifyExplainerHash(explainerId, { covers: coversInput, skillHash });
-              const rendered = await renderSkillExplainerLocked(explainerId, sourceHtml);
-              const titleInput = req.headers['x-ve-title'] ?? url.searchParams.get('title') ?? (rendered.parsedTitle || undefined);
-              const summaryInput = req.headers['x-ve-summary'] ?? url.searchParams.get('summary') ?? (rendered.parsedSummary || undefined);
-              const layerInput = req.headers['x-ve-layer'] ?? url.searchParams.get('layer');
-              const parentInput = req.headers['x-ve-parent'] ?? url.searchParams.get('parentId');
-              const saved = await skills.updateExplainer(explainerId, {
-                html: rendered.renderedHtml,
-                sourceHtml,
-                title: titleInput,
-                summary: summaryInput,
-                layer: layerInput,
-                parentId: parentInput !== null && parentInput !== undefined ? parentInput : undefined,
-                covers: verified.covers,
-                skillHash: verified.expectedSkillHash,
-                note,
-                actor: auth.name || 'Owner',
+              skills.verifyExplainerHash(explainerId, { covers: coversInput, skillHash });
+              const { rendered, saved } = await runRender(async () => {
+                const verified = await catalog.run(async () => {
+                  requireSkillsEditEnabled();
+                  return skills.verifyExplainerHash(explainerId, { covers: coversInput, skillHash });
+                });
+                const renderedOut = await renderSkillExplainerLocked(explainerId, sourceHtml);
+                const titleInput = req.headers['x-ve-title'] ?? url.searchParams.get('title') ?? (renderedOut.parsedTitle || undefined);
+                const summaryInput = req.headers['x-ve-summary'] ?? url.searchParams.get('summary') ?? (renderedOut.parsedSummary || undefined);
+                const layerInput = req.headers['x-ve-layer'] ?? url.searchParams.get('layer');
+                const parentInput = req.headers['x-ve-parent'] ?? url.searchParams.get('parentId');
+                const savedOut = await catalog.run(async () => {
+                  requireSkillsEditEnabled();
+                  const rechecked = skills.verifyExplainerHash(explainerId, { covers: coversInput, skillHash });
+                  return skills.updateExplainer(explainerId, {
+                    html: renderedOut.renderedHtml,
+                    sourceHtml,
+                    title: titleInput,
+                    summary: summaryInput,
+                    layer: layerInput,
+                    parentId: parentInput !== null && parentInput !== undefined ? parentInput : undefined,
+                    covers: rechecked.covers ?? verified.covers,
+                    skillHash: rechecked.expectedSkillHash,
+                    note,
+                    actor: auth.name || 'Owner',
+                  });
+                });
+                return { rendered: renderedOut, saved: savedOut };
               });
               return json(res, 200, {
                 explainer: exposeSkillExplainer(saved.explainer),
@@ -2207,16 +2302,28 @@ const http = createServer(async (req, res) => {
             return send(res, 200, bytes, 'text/html; charset=utf-8');
           }
           if (req.method === 'PUT') {
-            if (req.headers['if-none-match'] === '*' && filename) throw new ApiError(409, 'A page with this name already exists');
+            const ifNoneMatch = req.headers['if-none-match'] === '*';
+            if (ifNoneMatch && filename) throw new ApiError(409, 'A page with this name already exists');
             if (!/^text\/html(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?\s*$/i.test(req.headers['content-type'] ?? '')) throw new ApiError(415, 'Use Content-Type: text/html; charset=utf-8');
             const bytes = await readBody(req, 12 * 1024 * 1024, true);
             let html;
             try { html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
             catch { throw new ApiError(400, 'HTML must be valid UTF-8'); }
-            const physical = filename ?? `${randomUUID()}.html`;
             const note = cleanNote(url.searchParams.get('note') ?? req.headers['x-ve-note']);
-            const result = requireRender(await renderLocked({ filename: physical, html }, true, undefined, location, bytes, note));
-            return json(res, filename ? 200 : 201, {
+            const result = requireRender(await renderQueued({ filename: `${randomUUID()}.html`, html }, true, undefined, location, bytes, note, {
+              preflight() {
+                catalog.entity(id);
+                const currentFilename = catalog.find(id, path);
+                const currentLocation = catalog.fileLocation(id, path);
+                if (ifNoneMatch && currentFilename) throw new ApiError(409, 'A page with this name already exists');
+                return {
+                  args: { filename: currentFilename ?? `${randomUUID()}.html`, html },
+                  location: currentLocation,
+                  extra: { existed: Boolean(currentFilename) },
+                };
+              },
+            }));
+            return json(res, result.extra?.existed ? 200 : 201, {
               page: scopedPage(result.page, id), revision: result.revision,
               version: result.version, commentsUrl: result.commentsUrl, openComments: result.openComments,
               render: result.render,
@@ -2525,13 +2632,26 @@ const http = createServer(async (req, res) => {
           return json(res, 200, { version: exposeVersion(id, saved.version), html: saved.html });
         }
         if (resource === 'pages' && action === 'restore' && parts.length === 3 && req.method === 'POST') {
-          const page = await requirePage(id);
+          await requirePage(id);
           const body = await readJson(req, 4096); fields(body, ['revision', 'version', 'note'], []);
           const targetRef = body.revision ?? body.version;
           if (targetRef === undefined || targetRef === null || targetRef === '') throw new ApiError(400, 'Expected revision or version');
-          const saved = await history.version(id, targetRef, auth.role === 'agent' ? auth.entityId : undefined);
-          const restoreNote = cleanNote(body.note) || (saved.version.label ? `Restored from ${saved.version.label}` : '');
-          const result = requireRender(await renderLocked({ filename: id, html: saved.html }, true, undefined, { entityId: page.entityId, path: page.path }, null, restoreNote));
+          const requestedNote = cleanNote(body.note);
+          const result = requireRender(await renderQueued({ filename: id, html: '' }, true, undefined, null, null, requestedNote, {
+            async preflight() {
+              if (auth.role === 'agent' && !catalog.inScope(auth.entityId, catalog.assignment(id))) {
+                throw new ApiError(403, 'Page is outside current folder scope');
+              }
+              const page = await requirePage(id);
+              const saved = await history.version(id, targetRef, auth.role === 'agent' ? auth.entityId : undefined);
+              const restoreNote = requestedNote || (saved.version.label ? `Restored from ${saved.version.label}` : '');
+              return {
+                args: { filename: id, html: saved.html },
+                location: { entityId: page.entityId, path: page.path },
+                note: restoreNote,
+              };
+            },
+          }));
           return json(res, 200, { page: result.page, revision: result.revision, version: result.version });
         }
         if (resource === 'pages' && parts.length === 2 && req.method === 'GET') return json(res, 200, { page: await requirePage(id) });
@@ -2552,16 +2672,28 @@ const http = createServer(async (req, res) => {
         }
         if (resource === 'pages' && parts.length === 2 && req.method === 'PUT') {
           canonicalFilename(id);
-          if (req.headers['if-none-match'] === '*' && await readPage(id)) throw new ApiError(409, 'A page with this name already exists');
+          const ifNoneMatch = req.headers['if-none-match'] === '*';
+          if (ifNoneMatch && await readPage(id)) throw new ApiError(409, 'A page with this name already exists');
           const body = await readJson(req, 12 * 1024 * 1024); fields(body, ['html', 'entityId', 'note'], ['html']);
-          const result = requireRender(await renderLocked({ ...body, filename: id }, true));
+          const result = requireRender(await renderQueued({ ...body, filename: id }, true, undefined, null, null, '', {
+            async preflight() {
+              if (ifNoneMatch && await readPage(id)) throw new ApiError(409, 'A page with this name already exists');
+              return {};
+            },
+          }));
           return json(res, result.created ? 201 : 200, {
             page: result.page, render: result.render, revision: result.revision,
             version: result.version, commentsUrl: result.commentsUrl, openComments: result.openComments,
           });
         }
         throw new ApiError(404, 'Not found');
-      });
+      };
+      const outerOriginalRead = originalReadonly(apiParts, req.method);
+      const outerMutation = !['GET', 'HEAD'].includes(req.method) && !outerOriginalRead;
+      if (outerMutation && !isRenderRoute) {
+        return await catalog.run(runApi);
+      }
+      return await runApi();
     }
     if (url.pathname !== '/mcp') return send(res, 404, 'Not found');
     if (!equal(req.headers.authorization ?? '', `Bearer ${token}`)) {
@@ -2592,10 +2724,12 @@ const http = createServer(async (req, res) => {
 http.requestTimeout = 180000;
 http.listen(Number(process.env.PORT ?? 8080), '0.0.0.0', () => console.log(`Visual Explainer ready: ${publicUrl.origin}/mcp`));
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, async () => {
+  if (stopping) return;
   stopping = true;
   events.closeAll();
   skillEvents.closeAll();
   http.close();
+  await history.flushPush?.(5000).catch(() => {});
   await closeThumbBrowser();
   await upstream.close();
   await history.close?.();

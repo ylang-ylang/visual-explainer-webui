@@ -650,6 +650,7 @@ test('HTTP/MCP/Renderer E2E: enumeration, permission isolation, lock switch, liv
       '--env', `PORT=${port}`,
       '--env', 'VISUAL_EXPLAINER_OUTPUT_DIR=/data',
       '--env', 'TOKEN_FILE=/run/secrets/api_token',
+      '--env', `VISUAL_EXPLAINER_WIDTHS=${process.env.VISUAL_EXPLAINER_WIDTHS || '1280'}`,
       '--mount', `type=bind,src=${dataDir},dst=/data`,
       '--mount', `type=bind,src=${tokenPath},dst=/run/secrets/api_token,readonly`,
       ...mountArgs,

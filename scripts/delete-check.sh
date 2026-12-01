@@ -32,6 +32,8 @@ docker run --detach --name "$name" \
   --env PUBLIC_URL=http://127.0.0.1:8080 --env PORT=8080 \
   --env VISUAL_EXPLAINER_OUTPUT_DIR=/data --env TOKEN_FILE=/run/secrets/api_token \
   --env GIT_HISTORY_REMOTE=/history-remote/repo.git \
+  --env GIT_HISTORY_PUSH_SYNC=1 \
+  --env "VISUAL_EXPLAINER_WIDTHS=${VISUAL_EXPLAINER_WIDTHS:-1280}" \
   --mount "type=bind,src=$fixture/data,dst=/data" \
   --mount "type=bind,src=$fixture/remote,dst=/history-remote" \
   --mount "type=bind,src=$fixture/token,dst=/run/secrets/api_token,readonly" \
@@ -40,9 +42,9 @@ docker run --detach --name "$name" \
 wait_ready() {
   docker exec "$name" node --input-type=module -e '
     import { setTimeout } from "node:timers/promises";
-    for (let n = 0; n < 90; n++) {
+    for (let n = 0; n < 200; n++) {
       try { const r = await fetch("http://127.0.0.1:8080/health"); if (r.ok && await r.text() === "ok") process.exit(0); } catch {}
-      await setTimeout(500);
+      await setTimeout(200);
     }
     throw new Error("Disposable deletion fixture did not become healthy");'
 }

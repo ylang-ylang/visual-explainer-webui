@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, open, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -24,12 +24,15 @@ async function exists(path) {
 // Callers serialize snapshot with the catalog's existing mutation queue.
 // A private index built from regular-file blobs never reads the user's index,
 // applies clean filters, or includes any unrelated staged files.
-export async function createHistory(outputDir, catalog) {
+export async function createHistory(outputDir, catalog, { getInFlightRender = null, retryBackoffsMs = null } = {}) {
   const gitDir = join(outputDir, '.git');
-  let phase = 'initialize';
   const remote = process.env.GIT_HISTORY_REMOTE || null;
+  const pushSync = process.env.GIT_HISTORY_PUSH_SYNC === '1';
   const key = process.env.GIT_HISTORY_SSH_KEY || null;
   const knownHosts = process.env.GIT_HISTORY_KNOWN_HOSTS || null;
+  const backoffs = Array.isArray(retryBackoffsMs) && retryBackoffsMs.length
+    ? retryBackoffsMs
+    : [5000, 15000, 30000, 60000];
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
   Object.assign(env, {
     GIT_CONFIG_NOSYSTEM: '1',
@@ -52,7 +55,7 @@ export async function createHistory(outputDir, catalog) {
     '-c', 'protocol.file.allow=always',
   ];
 
-  function unavailable(error) {
+  function unavailable(error, phase = 'unknown') {
     // Git stderr can contain credentials, file contents, or remote hook output.
     // Log only operational metadata, never the child process's raw error.
     console.error('Page Git history failed', {
@@ -111,6 +114,13 @@ export async function createHistory(outputDir, catalog) {
   let emptyHash = null;
   let emptyBlobWritten = false;
   let pushedHead = null;
+  let desiredHead = null;
+  let pushInFlight = null;
+  let pushDirty = false;
+  let pushRetryTimer = null;
+  let pushRetryAttempt = 0;
+  let lastPushError = null;
+  let closed = false;
   const knownBlobs = new Set();
 
   try {
@@ -123,7 +133,7 @@ export async function createHistory(outputDir, catalog) {
     sshControlDir = await mkdtemp(join(tmpdir(), 've-ssh-'));
     await chmod(sshControlDir, 0o700);
     const controlPath = join(sshControlDir, 've-ssh-%C');
-    env.GIT_SSH_COMMAND = `ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ConnectionAttempts=1 -o ControlMaster=auto -o ControlPersist=60 -o ${quote(`ControlPath=${controlPath}`)}`;
+    env.GIT_SSH_COMMAND = `ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ConnectionAttempts=1 -o ControlMaster=auto -o ControlPersist=600 -o ${quote(`ControlPath=${controlPath}`)}`;
     env.GIT_SSH_VARIANT = 'ssh';
     if (key) {
       const identity = await credentialPath(key);
@@ -185,29 +195,143 @@ export async function createHistory(outputDir, catalog) {
     if (worktree.code === 0) await git(['config', '--unset-all', 'core.worktree']);
   } catch (error) {
     if (sshControlDir) await rm(sshControlDir, { recursive: true, force: true }).catch(() => {});
-    throw unavailable(error);
+    throw unavailable(error, 'initialize');
   }
 
-  const records = new Map();
-  async function record(revision) {
-    if (records.has(revision)) return records.get(revision);
-    const tree = new Map();
-    for (const entry of (await git(['ls-tree', '-rz', '--full-tree', revision])).stdout.split('\0').filter(Boolean)) {
-      const tab = entry.indexOf('\t'), match = entry.slice(0, tab).match(/^100(?:644|755) blob ([0-9a-f]+)$/);
-      if (match) tree.set(entry.slice(tab + 1), match[1]);
+  function clearRetryTimer() {
+    if (pushRetryTimer) {
+      clearTimeout(pushRetryTimer);
+      pushRetryTimer = null;
     }
-    let metadata = null;
-    if (tree.has('.entities.json')) {
-      metadata = JSON.parse((await git(['cat-file', 'blob', tree.get('.entities.json')])).stdout);
-      if (![1, 2, 3].includes(metadata?.version) || !metadata.pages || typeof metadata.pages !== 'object') throw new Error('Invalid historical catalog');
-    }
-    const info = (await git(['show', '-s', '--format=%P%x00%cI%x00%s', revision])).stdout.trimEnd().split('\0');
-    const result = { tree, metadata, parent: info[0].split(' ')[0] || null, createdAt: info[1], message: info.slice(2).join('\0') };
-    // Bound retained metadata, not the available history.
-    if (records.size >= 256) records.delete(records.keys().next().value);
-    records.set(revision, result);
-    return result;
   }
+
+  async function runPushLoop() {
+    while (!closed && remote && desiredHead && desiredHead !== pushedHead) {
+      const target = desiredHead;
+      pushDirty = false;
+      try {
+        await git(
+          ['-c', 'push.followTags=false', 'push', '--no-verify', '--recurse-submodules=no', '--', remote, 'refs/heads/main:refs/heads/main'],
+          { timeout: 90000 },
+        );
+        if (!pushDirty && desiredHead === target) {
+          pushedHead = target;
+        }
+        lastPushError = null;
+        pushRetryAttempt = 0;
+        clearRetryTimer();
+        if (!pushDirty && desiredHead === pushedHead) break;
+      } catch (error) {
+        lastPushError = {
+          at: new Date().toISOString(),
+          code: typeof error.code === 'number' || /^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : undefined,
+          signal: error.signal,
+          timedOut: error.killed === true,
+        };
+        console.warn('Page Git background push failed; will retry', {
+          attempt: pushRetryAttempt + 1,
+          ...lastPushError,
+        });
+        if (!closed) {
+          const delay = backoffs[Math.min(pushRetryAttempt, backoffs.length - 1)];
+          pushRetryAttempt += 1;
+          clearRetryTimer();
+          pushRetryTimer = setTimeout(() => {
+            pushRetryTimer = null;
+            if (!closed && remote && desiredHead && desiredHead !== pushedHead && !pushInFlight) {
+              pushInFlight = runPushLoop().finally(() => { pushInFlight = null; });
+            }
+          }, delay);
+          pushRetryTimer.unref?.();
+        }
+        break;
+      }
+    }
+  }
+
+  function schedulePush(targetHead) {
+    if (!remote || !targetHead || closed) return;
+    desiredHead = targetHead;
+    if (desiredHead === pushedHead) return;
+    clearRetryTimer();
+    pushRetryAttempt = 0;
+    if (pushInFlight) {
+      pushDirty = true;
+      return;
+    }
+    pushInFlight = runPushLoop().finally(() => { pushInFlight = null; });
+  }
+
+  const RECORD_CACHE_MAX = 4096;
+  const SNAPSHOT_CACHE_MAX = 1024;
+  const records = new Map();
+  const inFlightRecords = new Map();
+  let cachedRevList = null; // { head, list, set }
+  let snapshotsCache = { head: null, byFilename: new Map() };
+
+  async function resolveHead() {
+    try {
+      const raw = (await readFile(join(gitDir, 'refs/heads/main'), 'utf8')).trim();
+      if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(raw)) return raw;
+    } catch (error) {
+      if (error.code !== 'ENOENT') { /* fall back to git */ }
+    }
+    const res = await git(['rev-parse', '--verify', '--quiet', 'refs/heads/main'], { allowed: [0, 1] });
+    return res.code === 0 ? res.stdout.trim() : null;
+  }
+
+  async function record(revision) {
+    if (records.has(revision)) {
+      const cached = records.get(revision);
+      records.delete(revision);
+      records.set(revision, cached);
+      return cached;
+    }
+    if (inFlightRecords.has(revision)) return inFlightRecords.get(revision);
+    const pending = (async () => {
+      const tree = new Map();
+      for (const entry of (await git(['ls-tree', '-rz', '--full-tree', revision])).stdout.split('\0').filter(Boolean)) {
+        const tab = entry.indexOf('\t'), match = entry.slice(0, tab).match(/^100(?:644|755) blob ([0-9a-f]+)$/);
+        if (match) tree.set(entry.slice(tab + 1), match[1]);
+      }
+      let metadata = null;
+      if (tree.has('.entities.json')) {
+        metadata = JSON.parse((await git(['cat-file', 'blob', tree.get('.entities.json')])).stdout);
+        if (![1, 2, 3].includes(metadata?.version) || !metadata.pages || typeof metadata.pages !== 'object') throw new Error('Invalid historical catalog');
+      }
+      const info = (await git(['show', '-s', '--format=%P%x00%cI%x00%s', revision])).stdout.trimEnd().split('\0');
+      const result = { tree, metadata, parent: info[0].split(' ')[0] || null, createdAt: info[1], message: info.slice(2).join('\0'), pairs: null };
+      // Bound retained metadata with true LRU eviction, not the available history.
+      if (records.size >= RECORD_CACHE_MAX) records.delete(records.keys().next().value);
+      records.set(revision, result);
+      return result;
+    })();
+    inFlightRecords.set(revision, pending);
+    try {
+      return await pending;
+    } finally {
+      inFlightRecords.delete(revision);
+    }
+  }
+
+  async function revListForHead(head) {
+    if (!head) return [];
+    if (cachedRevList && cachedRevList.head === head) return cachedRevList.list;
+    if (cachedRevList) {
+      const headRec = await record(head);
+      if (headRec.parent === cachedRevList.head) {
+        const list = [...cachedRevList.list, head];
+        const set = new Set(cachedRevList.set);
+        set.add(head);
+        cachedRevList = { head, list, set };
+        return list;
+      }
+    }
+    const list = (await git(['rev-list', head])).stdout.trim().split('\n').filter(Boolean).reverse();
+    cachedRevList = { head, list, set: new Set(list) };
+    return list;
+  }
+
   const fingerprint = version => JSON.stringify([version.path, version.entityId, version.blob, version.sourceBlob, version.ancestry]);
 
   async function locate(filename, revision) {
@@ -226,7 +350,8 @@ export async function createHistory(outputDir, catalog) {
     // current logical path which could have belonged to a different page.
     const storedPath = saved.tree.has(projected) ? projected : saved.tree.has(filename) ? filename : null;
     if (!storedPath) throw new ApiError(404, 'Page version not found');
-    const sourcePath = sourcePairs([...saved.tree.keys()]).get(storedPath)?.[0] ?? sourceFilename(storedPath);
+    saved.pairs ??= sourcePairs([...saved.tree.keys()]);
+    const sourcePath = saved.pairs.get(storedPath)?.[0] ?? sourceFilename(storedPath);
     const ancestry = [];
     let anchor = saved.metadata?.entities.find(entry => entry.id === entity);
     while (anchor?.parent) {
@@ -243,6 +368,8 @@ export async function createHistory(outputDir, catalog) {
 
   async function reachable(revision) {
     if (typeof revision !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision)) throw new ApiError(400, 'Expected a full commit revision');
+    const head = await resolveHead();
+    if (head && cachedRevList && cachedRevList.head === head && cachedRevList.set.has(revision)) return;
     const type = await git(['cat-file', '-t', revision], { allowed: [0, 128] });
     if (type.code !== 0 || type.stdout.trim() !== 'commit' ||
         (await git(['merge-base', '--is-ancestor', revision, 'refs/heads/main'], { allowed: [0, 1, 128] })).code !== 0) {
@@ -261,13 +388,25 @@ export async function createHistory(outputDir, catalog) {
   }
 
   async function allSnapshots(filename) {
-    const revisions = (await git(['rev-list', 'refs/heads/main'])).stdout.trim().split('\n').filter(Boolean);
+    pageFilename(filename);
+    const head = await resolveHead();
+    if (!head) return [];
+    if (snapshotsCache.head !== head) {
+      snapshotsCache = { head, byFilename: new Map() };
+    }
+    if (snapshotsCache.byFilename.has(filename)) {
+      const cached = snapshotsCache.byFilename.get(filename);
+      snapshotsCache.byFilename.delete(filename);
+      snapshotsCache.byFilename.set(filename, cached);
+      return cached;
+    }
+    const revisions = await revListForHead(head);
     const snapshots = [];
     let previous = null;
     let number = 0;
     // Walk oldest first to attribute a snapshot to the commit which changed
     // this identity, not the newest unrelated catalog mutation.
-    for (const revision of revisions.reverse()) {
+    for (const revision of revisions) {
       let version;
       try { version = await locate(filename, revision); }
       catch (error) { if (error instanceof ApiError && error.status === 404) { previous = null; continue; } throw error; }
@@ -278,32 +417,35 @@ export async function createHistory(outputDir, catalog) {
       }
       previous = current;
     }
+    if (snapshotsCache.head === head) {
+      if (snapshotsCache.byFilename.size >= SNAPSHOT_CACHE_MAX) {
+        snapshotsCache.byFilename.delete(snapshotsCache.byFilename.keys().next().value);
+      }
+      snapshotsCache.byFilename.set(filename, snapshots);
+    }
     return snapshots;
   }
 
   return {
     async versions(filename, entity = undefined) {
       try {
-        phase = 'read';
         const snapshots = await allSnapshots(filename);
         const visible = [];
         for (const version of snapshots) {
           if (entity === undefined || await historicalScope(entity, version)) visible.push(publicVersion(version));
         }
         return visible.reverse().slice(0, 50);
-      } catch (error) { if (error instanceof ApiError) throw error; throw unavailable(error); }
+      } catch (error) { if (error instanceof ApiError) throw error; throw unavailable(error, 'read'); }
     },
     async latestVersion(filename) {
       try {
-        phase = 'read';
         const snapshots = await allSnapshots(filename);
         const latest = snapshots.at(-1);
         return latest ? publicVersion(latest) : null;
-      } catch (error) { if (error instanceof ApiError) throw error; throw unavailable(error); }
+      } catch (error) { if (error instanceof ApiError) throw error; throw unavailable(error, 'read'); }
     },
     async version(filename, revisionOrVersion, entity = undefined) {
       try {
-        phase = 'read';
         let revision = revisionOrVersion;
         let numbered = null;
         const versionMatch = typeof revisionOrVersion === 'number'
@@ -344,12 +486,12 @@ export async function createHistory(outputDir, catalog) {
           html: (await git(['cat-file', 'blob', version.sourceBlob ?? version.blob])).stdout,
           rendered: (await git(['cat-file', 'blob', version.blob])).stdout,
         };
-      } catch (error) { if (error instanceof ApiError) throw error; throw unavailable(error); }
+      } catch (error) { if (error instanceof ApiError) throw error; throw unavailable(error, 'read'); }
     },
     async snapshot(message, { push = true } = {}) {
       let temporary;
+      let opPhase = 'snapshot';
       try {
-        phase = 'snapshot';
         temporary = await mkdtemp(join(tmpdir(), 've-history-'));
         const index = join(temporary, 'index');
         await git(['read-tree', '--empty'], { index });
@@ -360,7 +502,40 @@ export async function createHistory(outputDir, catalog) {
           .filter(entry => entry.isFile() && managed(entry.name)).map(entry => entry.name).sort();
         const pairs = sourcePairs(filenames), owners = new Map();
         for (const [page, sources] of pairs) for (const name of sources) owners.set(name, page);
+        const inFlight = getInFlightRender?.() ?? null;
+        let priorInFlight = null;
+        if (inFlight && !inFlight.isNew) {
+          const priorHead = await resolveHead();
+          if (priorHead) {
+            priorInFlight = await locate(inFlight.filename, priorHead).catch(error => {
+              if (error instanceof ApiError && error.status === 404) return null;
+              throw error;
+            });
+          }
+        }
         for (const name of filenames) {
+          if (inFlight) {
+            const isInFlightPage = name === inFlight.filename;
+            const isInFlightSource = source(name) && (owners.get(name) === inFlight.filename || name === sourceFilename(inFlight.filename));
+            if (inFlight.isNew && (isInFlightPage || isInFlightSource)) continue;
+            if (!inFlight.isNew && (isInFlightPage || isInFlightSource)) {
+              const carriedOid = isInFlightPage ? priorInFlight?.blob : priorInFlight?.sourceBlob;
+              if (!carriedOid) continue;
+              const page = source(name) ? owners.get(name) : name;
+              const location = page ? catalog.location(page) : { entityId: null, path: name.replace(/\.src(\.html?)$/i, '$1') };
+              let logical = location.path;
+              if (source(name)) {
+                const primary = pairs.get(page)?.[0];
+                logical = !page || (!location.entityId && location.path === page) ? name : name === primary ? sourceFilename(location.path) :
+                  location.path.replace(/\.html?$/i, /\.htm$/i.test(location.path) ? '.src.html' : '.src.htm');
+              }
+              const path = `${location.entityId ?? '_unassigned'}/${logical}`;
+              if (paths.has(path)) throw new Error('Duplicate Git projection path');
+              paths.add(path);
+              entries.push(Buffer.from(`100644 ${carriedOid}\t${path}\0`));
+              continue;
+            }
+          }
           let path = name;
           if (name !== '.entities.json') {
             const page = source(name) ? owners.get(name) : name;
@@ -407,26 +582,85 @@ export async function createHistory(outputDir, catalog) {
         if (entries.length) await git(['update-index', '-z', '--index-info'], { index, input: Buffer.concat(entries) });
         const tree = (await git(['write-tree'], { index })).stdout.trim();
         const previous = await git(['rev-parse', '--verify', '--quiet', 'refs/heads/main'], { allowed: [0, 1] });
-        let head = previous.code === 0 ? previous.stdout.trim() : null;
+        const oldHead = previous.code === 0 ? previous.stdout.trim() : null;
+        let head = oldHead;
         const priorTree = head ? (await git(['rev-parse', `${head}^{tree}`])).stdout.trim() : null;
         if (head ? tree !== priorTree : entries.length > 0) {
-          phase = 'commit';
+          opPhase = 'commit';
           const args = ['commit-tree', tree];
           if (head) args.push('-p', head);
           const next = (await git(args, { input: `${message}\n` })).stdout.trim();
           await git(['update-ref', '-m', 'Page history snapshot', 'refs/heads/main', next, head ?? '0'.repeat(next.length)]);
           head = next;
+          if (cachedRevList && cachedRevList.head === oldHead) {
+            const list = [...cachedRevList.list, next];
+            const set = new Set(cachedRevList.set);
+            set.add(next);
+            cachedRevList = { head: next, list, set };
+          } else if (oldHead === null) {
+            cachedRevList = { head: next, list: [next], set: new Set([next]) };
+          }
+          snapshotsCache = { head: null, byFilename: new Map() };
         }
         if (push && remote && head && head !== pushedHead) {
-          phase = 'push';
-          await git(['-c', 'push.followTags=false', 'push', '--no-verify', '--recurse-submodules=no', '--', remote, 'refs/heads/main:refs/heads/main'], { timeout: 90000 });
-          pushedHead = head;
+          if (pushSync) {
+            opPhase = 'push';
+            await git(['-c', 'push.followTags=false', 'push', '--no-verify', '--recurse-submodules=no', '--', remote, 'refs/heads/main:refs/heads/main'], { timeout: 90000 });
+            pushedHead = head;
+            desiredHead = head;
+            lastPushError = null;
+            pushRetryAttempt = 0;
+            clearRetryTimer();
+          } else {
+            schedulePush(head);
+          }
         }
         return head;
-      } catch (error) { throw unavailable(error); }
+      } catch (error) { throw unavailable(error, opPhase); }
       finally { if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => console.error('Page history temporary index cleanup failed')); }
     },
+    pushStatus() {
+      return {
+        pending: Boolean(remote && desiredHead && desiredHead !== pushedHead),
+        inFlight: Boolean(pushInFlight),
+        lastError: lastPushError,
+        pushedHead,
+      };
+    },
+    async flushPush(timeoutMs = 5000) {
+      if (!remote || !desiredHead || desiredHead === pushedHead) return true;
+      if (!pushInFlight && !closed) {
+        clearRetryTimer();
+        pushInFlight = runPushLoop().finally(() => { pushInFlight = null; });
+      }
+      if (!pushInFlight) return desiredHead === pushedHead;
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        await pushInFlight;
+        return desiredHead === pushedHead;
+      }
+      let timer;
+      try {
+        await Promise.race([
+          pushInFlight,
+          new Promise(resolve => {
+            timer = setTimeout(resolve, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      return desiredHead === pushedHead;
+    },
     async close() {
+      closed = true;
+      clearRetryTimer();
+      if (pushInFlight) {
+        await Promise.race([
+          pushInFlight.catch(() => {}),
+          new Promise(resolve => { const t = setTimeout(resolve, 1000); t.unref?.(); }),
+        ]);
+      }
       if (sshControlDir) {
         const dir = sshControlDir;
         sshControlDir = null;

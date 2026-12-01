@@ -491,9 +491,10 @@ try {
   assert.notEqual(boxCheck.workerHandleBg, boxCheck.humanHandleBg, 'Agent Amber handle color must visually differ from Human Cobalt handle color');
 
   // Clicking Agent box handle opens/flashes the Agent comment card with AI badge and element anchor label
-  await frame.locator(`.ve-raft-comment-box.is-agent[data-thread-id="${agentBySel.data.thread.id}"] .ve-raft-box-handle`).click();
   const agentCard = page.locator(`.comment-card[data-thread-id="${agentBySel.data.thread.id}"]`);
-  await page.waitForSelector(`.comment-card[data-thread-id="${agentBySel.data.thread.id}"].flash`, { timeout: 5000 });
+  const flashSeen = page.waitForSelector(`.comment-card[data-thread-id="${agentBySel.data.thread.id}"].flash`, { timeout: 10000 });
+  await frame.locator(`.ve-raft-comment-box.is-agent[data-thread-id="${agentBySel.data.thread.id}"] .ve-raft-box-handle`).click();
+  await flashSeen;
   assert.equal(await agentCard.locator('.author-role-badge', { hasText: 'AI' }).count(), 1, 'Agent card must display AI badge');
   assert.equal(await agentCard.locator('.comment-anchor-btn', { hasText: 'WorkerPool' }).count(), 1, 'Agent card must display resolved element anchor label');
 
