@@ -260,6 +260,10 @@ try {
     await ownerPage.waitForSelector('.report[aria-current="page"]');
     await ownerPage.waitForSelector('#preview:not([hidden])');
 
+    // Top-toolbar host status dot lights up GREEN automatically even while Comments drawer is CLOSED!
+    await ownerPage.waitForSelector('#comments-host-dot.is-listening[data-state="listening"]', { state: 'visible' });
+    assert.equal(await ownerPage.locator('#comments-panel').isVisible(), false, 'Comments drawer must still be closed when toolbar dot activates');
+
     // File API prompt includes zero-idle-token watch.sh background watcher, closed-loop updates & key-lifetime stop rules
     await ownerPage.click('#viewer-api');
     await ownerPage.waitForFunction(() => !document.querySelector('#copy-api').disabled);
@@ -314,13 +318,45 @@ try {
     assert.equal(replay.status, 200);
     assert.equal(replay.data.id, onceRes.data.id);
 
-    // Close SSE streams -> verify listeners count drops to 0
+    // Close SSE streams -> once=1 deliveries left keyA in active Working grace lease!
     sse1.close();
     sse2.close();
     await new Promise(r => setTimeout(r, 150));
     const afterClose = await req(`/api/pages/${encodeURIComponent(filename)}/listeners`);
-    assert.equal(afterClose.data.listeners.hostCount, 0);
     assert.equal(afterClose.data.listeners.connectionCount, 0);
+    assert.equal(afterClose.data.listeners.listeningCount, 0);
+    assert.equal(afterClose.data.listeners.workingCount, 1);
+    assert.equal(afterClose.data.listeners.hostCount, 1);
+    assert.equal(afterClose.data.listeners.hosts[0].state, 'working');
+
+    // Verify drawer pill shows '1 host · Working' (.hosts-pill.working) and top-toolbar dot shows amber (.is-working) even after closing drawer!
+    await ownerPage.evaluate(() => refreshListeners());
+    await ownerPage.waitForFunction(() => document.querySelector('#comments-hosts-text')?.textContent === '1 host · Working');
+    assert.equal(await ownerPage.locator('#comments-hosts.working').count(), 1);
+    await ownerPage.click('#comments-close');
+    await ownerPage.waitForSelector('#comments-panel', { state: 'hidden' });
+    await ownerPage.waitForSelector('#comments-host-dot.is-working[data-state="working"]', { state: 'visible' });
+
+    // Reconnecting an SSE watcher with keyA supersedes Working -> back to Listening (green dot, '1 host')!
+    const sseReconnect = await openSse(`/api/entities/${folderA.id}/events?client=runner-back`, keyA);
+    try {
+      const afterReconnect = await req(`/api/pages/${encodeURIComponent(filename)}/listeners`);
+      assert.equal(afterReconnect.data.listeners.listeningCount, 1);
+      assert.equal(afterReconnect.data.listeners.workingCount, 0);
+      assert.equal(afterReconnect.data.listeners.hostCount, 1);
+      await ownerPage.evaluate(() => refreshListeners());
+      await ownerPage.waitForSelector('#comments-host-dot.is-listening[data-state="listening"]', { state: 'visible' });
+    } finally {
+      sseReconnect.close();
+    }
+    // Once the non-once SSE closes without a once=1 delivery, hostCount drops cleanly to 0 and toolbar dot hides!
+    await new Promise(r => setTimeout(r, 150));
+    const afterDrop = await req(`/api/pages/${encodeURIComponent(filename)}/listeners`);
+    assert.equal(afterDrop.data.listeners.hostCount, 0);
+    assert.equal(afterDrop.data.listeners.connectionCount, 0);
+    assert.equal(afterDrop.data.listeners.workingCount, 0);
+    await ownerPage.evaluate(() => refreshListeners());
+    await ownerPage.waitForSelector('#comments-host-dot', { state: 'hidden' });
 
     // Owner self-rename via sidebar #account-self
     await ownerPage.click('#account-self');

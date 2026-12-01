@@ -672,40 +672,73 @@ try {
   await page.waitForSelector('#history-banner:not([hidden])');
   assert.ok((await page.locator('#history-label').textContent()).includes('v1'));
 
-  // Sidebar dual-state dots (c_44 + c_49): Red open dot, zero .wiki-count/.report-badge clutter, Blue unread dot after Agent resolves -> clears on click!
+  // Sidebar Red & Green number badges (c_60 + c_62): Red open count, Green agent-resolved unread count, zero .wiki-count/.report-badge clutter, and rollup to ancestor folder <summary>!
   const archRow = page.locator(`.report[data-filename="${filename}"]`);
+  const ownFolderSummary = page.locator(`details.folder[data-entity-id="${own.id}"][data-path=""] > summary`);
+  const raftFolderSummary = page.locator(`details.folder[data-entity-id="${own.id}"][data-path="raft"] > summary`);
   assert.equal(await page.locator('#list .wiki-count, #list .report-badge').count(), 0, 'Library sidebar must not show .wiki-count or .report-badge numbers');
-  assert.equal(await archRow.locator('.page-state-dot.is-open[data-state="open"]').count(), 1, 'Page with open comments must show Red open dot');
+  assert.equal(await archRow.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8', 'Page with open comments must show Red open count');
+  assert.equal(await raftFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8', 'Subfolder summary must roll up Red open count');
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8', 'Top folder summary must roll up Red open count');
 
-  // Create a second page so we can switch away while Agent resolves a thread on it
+  // Create a second page with 2 comments so we verify side-by-side [Red 1][Green 1] -> [Green 2] -> cleared on click!
   const pubNote = await req(`/api/entities/${own.id}/files/raft/status-dot.html`, {
     method: 'PUT', token: ownKey, raw: true, body: kitV2.replace('Raft Style Demo', 'Status Dot Demo'),
     headers: { 'Content-Type': 'text/html; charset=utf-8' },
   });
   assert.equal(pubNote.status, 201, pubNote.text);
   const dotFile = pubNote.data.page.filename;
-  const dotComment = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments`, {
-    method: 'POST', body: { body: 'Please verify status dot transition.' },
+  const dotComment1 = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments`, {
+    method: 'POST', body: { body: 'Please verify badge transition #1.' },
   });
-  assert.equal(dotComment.status, 201);
-  await page.evaluate(() => loadPages(true));
-  await page.waitForSelector(`.report[data-filename="${dotFile}"] .page-state-dot.is-open[data-state="open"]`);
-
-  // Agent resolves the thread while user stays on architecture.html -> Blue unread dot appears on status-dot.html!
-  const dotResolve = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments/${dotComment.data.thread.id}/resolve`, {
-    method: 'POST', token: ownKey, body: { note: 'Verified and updated.' },
+  const dotComment2 = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments`, {
+    method: 'POST', body: { body: 'Please verify badge transition #2.' },
   });
-  assert.equal(dotResolve.status, 200);
+  assert.equal(dotComment1.status, 201);
+  assert.equal(dotComment2.status, 201);
   await page.evaluate(() => loadPages(true));
-  await page.waitForSelector(`.report[data-filename="${dotFile}"] .page-state-dot.is-unread[data-state="unread"]`);
-  assert.equal(await page.locator(`.report[data-filename="${dotFile}"] .page-state-dot`).count(), 1, 'Page row must show at most 1 status dot');
+  await page.waitForFunction((fn) => {
+    const row = document.querySelector(`.report[data-filename="${CSS.escape(fn)}"]`);
+    return row?.querySelector('.tree-badge.is-open[data-state="open"]')?.textContent === '2';
+  }, dotFile);
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '10', 'Folder summary must sum open counts across child pages');
 
-  // Clicking status-dot.html marks it seen and clears the Blue unread dot immediately!
+  // Agent resolves comment #1 while user stays on architecture.html -> side-by-side Red 1 + Green 1 on status-dot.html, Red 9 + Green 1 on ancestor folders!
+  const dotResolve1 = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments/${dotComment1.data.thread.id}/resolve`, {
+    method: 'POST', token: ownKey, body: { note: 'Verified #1.' },
+  });
+  assert.equal(dotResolve1.status, 200);
+  await page.evaluate(() => loadPages(true));
+  await page.waitForFunction((fn) => {
+    const row = document.querySelector(`.report[data-filename="${CSS.escape(fn)}"]`);
+    return row?.querySelector('.tree-badge.is-open')?.textContent === '1'
+      && row?.querySelector('.tree-badge.is-unread')?.textContent === '1';
+  }, dotFile);
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '9');
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-unread[data-state="unread"]').textContent(), '1');
+
+  // Agent resolves comment #2 -> status-dot.html shows ONLY Green 2, ancestor folder shows Red 8 + Green 2!
+  const dotResolve2 = await req(`/api/pages/${encodeURIComponent(dotFile)}/comments/${dotComment2.data.thread.id}/resolve`, {
+    method: 'POST', token: ownKey, body: { note: 'Verified #2.' },
+  });
+  assert.equal(dotResolve2.status, 200);
+  await page.evaluate(() => loadPages(true));
+  await page.waitForFunction((fn) => {
+    const row = document.querySelector(`.report[data-filename="${CSS.escape(fn)}"]`);
+    return !row?.querySelector('.tree-badge.is-open')
+      && row?.querySelector('.tree-badge.is-unread[data-state="unread"]')?.textContent === '2';
+  }, dotFile);
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8');
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-unread[data-state="unread"]').textContent(), '2');
+
+  // Clicking status-dot.html marks it seen and clears Green 2 on BOTH status-dot.html AND ancestor folders immediately!
   await page.locator(`.report[data-filename="${dotFile}"]`).click();
   await page.waitForFunction((fn) => {
     const row = document.querySelector(`.report[data-filename="${CSS.escape(fn)}"]`);
-    return row && !row.querySelector('.page-state-dot');
+    return row && !row.querySelector('.tree-badge');
   }, dotFile);
+  assert.equal(await raftFolderSummary.locator('.tree-badge.is-unread').count(), 0, 'Clearing last unread child must immediately clear subfolder Green badge');
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-unread').count(), 0, 'Clearing last unread child must immediately clear top folder Green badge');
   // Switch back to architecture.html and remove temporary dot-test page
   await archRow.click();
   await page.waitForSelector('#preview:not([hidden])');

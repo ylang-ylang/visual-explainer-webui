@@ -256,6 +256,7 @@ export async function createComments(outputDir, { storeFile = '.comments.json', 
     let open = 0;
     let resolved = 0;
     let lastAgentActivityAt = null;
+    const agentResolvedTimes = [];
     const considerAgent = (actor, ts) => {
       if (actor?.role === 'agent' && typeof ts === 'string' && (!lastAgentActivityAt || ts > lastAgentActivityAt)) {
         lastAgentActivityAt = ts;
@@ -265,15 +266,26 @@ export async function createComments(outputDir, { storeFile = '.comments.json', 
       if (entry.filename !== filename) continue;
       if (entry.status === 'open') open += 1;
       else resolved += 1;
-      considerAgent(entry.author, entry.createdAt);
+      let threadAgentTs = null;
+      const noteThreadAgent = (actor, ts) => {
+        considerAgent(actor, ts);
+        if (actor?.role === 'agent' && typeof ts === 'string' && (!threadAgentTs || ts > threadAgentTs)) {
+          threadAgentTs = ts;
+        }
+      };
+      noteThreadAgent(entry.author, entry.createdAt);
       for (const reply of entry.replies) {
-        considerAgent(reply.author, reply.createdAt);
+        noteThreadAgent(reply.author, reply.createdAt);
       }
       if (entry.status === 'resolved') {
-        considerAgent(entry.resolvedBy, entry.resolvedAt);
+        noteThreadAgent(entry.resolvedBy, entry.resolvedAt);
+        if (entry.resolvedBy?.role === 'agent' && threadAgentTs) {
+          agentResolvedTimes.push(threadAgentTs);
+        }
       }
     }
-    return { open, resolved, total: open + resolved, lastAgentActivityAt };
+    agentResolvedTimes.sort();
+    return { open, resolved, total: open + resolved, lastAgentActivityAt, agentResolvedTimes };
   }
 
   return {

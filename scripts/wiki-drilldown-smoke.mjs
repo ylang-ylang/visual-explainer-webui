@@ -386,6 +386,63 @@ try {
     await frame.locator('#chip-self-wal.ve-drill-chip').click();
     await frame.locator('.ve-wiki-focus-box:not([hidden])').waitFor({ timeout: 5000 });
 
+    // Hierarchical Red/Green number badge rollup (c_60 + c_62): child -> collapsed Wiki parent -> grandparent -> ancestor folder <summary>, clearing cleanly on click!
+    const archSummary = page.locator(`details.folder[data-entity-id="${archId}"][data-path=""] > summary`);
+    const sysRow = page.locator(`.report[data-filename="${sys.page.filename}"]`);
+    const gwRow = page.locator(`.report[data-filename="${gw.page.filename}"]`);
+    const bucketRow = page.locator(`.report[data-filename="${bucket.page.filename}"]`);
+    // Collapse api-gateway branch so child token-bucket is hidden while verifying rollup on collapsed parent page!
+    await gwBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
+    assert.equal(await gwBranch.getAttribute('data-open'), 'false');
+
+    const childC1 = await api(`/api/pages/${encodeURIComponent(bucket.page.filename)}/comments`, {
+      method: 'POST', body: { body: 'Check Redis Lua burst cap.' }, status: 201,
+    });
+    const childC2 = await api(`/api/pages/${encodeURIComponent(bucket.page.filename)}/comments`, {
+      method: 'POST', body: { body: 'Clarify refill rate.' }, status: 201,
+    });
+    await page.evaluate(() => loadPages(true));
+    await settled();
+    assert.equal(await gwRow.locator('.tree-badge.is-open[data-state="open"]').textContent(), '2', 'Collapsed Wiki parent page must show rolled-up Red open count');
+    assert.equal(await sysRow.locator('.tree-badge.is-open[data-state="open"]').textContent(), '2', 'Grandparent Wiki page must show rolled-up Red open count');
+    assert.equal(await archSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '2', 'Ancestor folder summary must show rolled-up Red open count');
+
+    // Agent resolves 1st comment -> side-by-side Red 1 + Green 1 on collapsed parent, grandparent & folder!
+    await api(`/api/pages/${encodeURIComponent(bucket.page.filename)}/comments/${childC1.thread.id}/resolve`, {
+      method: 'POST', auth: archKey, body: { note: 'Updated Lua burst cap.' },
+    });
+    await page.evaluate(() => loadPages(true));
+    await settled();
+    for (const [loc, label] of [[gwRow, 'collapsed Wiki parent'], [sysRow, 'grandparent Wiki page'], [archSummary, 'ancestor folder']]) {
+      assert.equal(await loc.locator('.tree-badge.is-open[data-state="open"]').textContent(), '1', `${label} must show Red 1`);
+      assert.equal(await loc.locator('.tree-badge.is-unread[data-state="unread"]').textContent(), '1', `${label} must show Green 1 side-by-side`);
+    }
+
+    // Agent resolves 2nd comment -> Red clears everywhere, Green 2 rolls up on collapsed parent, grandparent & folder!
+    await api(`/api/pages/${encodeURIComponent(bucket.page.filename)}/comments/${childC2.thread.id}/resolve`, {
+      method: 'POST', auth: archKey, body: { note: 'Documented refill rate.' },
+    });
+    await page.evaluate(() => loadPages(true));
+    await settled();
+    for (const [loc, label] of [[gwRow, 'collapsed Wiki parent'], [sysRow, 'grandparent Wiki page'], [archSummary, 'ancestor folder']]) {
+      assert.equal(await loc.locator('.tree-badge.is-open').count(), 0, `${label} must clear Red badge once all child comments resolved`);
+      assert.equal(await loc.locator('.tree-badge.is-unread[data-state="unread"]').textContent(), '2', `${label} must roll up Green 2`);
+    }
+
+    // Expand api-gateway and open token-bucket -> clears Green 2 on child, parent, grandparent & ancestor folder immediately!
+    await gwBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
+    assert.equal(await gwBranch.getAttribute('data-open'), 'true');
+    assert.equal(await bucketRow.locator('.tree-badge.is-unread[data-state="unread"]').textContent(), '2');
+    await bucketRow.click();
+    await page.waitForFunction(() => document.getElementById('page-title')?.textContent === 'Token Bucket');
+    for (const [loc, label] of [[bucketRow, 'child page'], [gwRow, 'parent page'], [sysRow, 'grandparent page'], [archSummary, 'ancestor folder']]) {
+      assert.equal(await loc.locator('.tree-badge').count(), 0, `${label} must clear all badges immediately after opening unread child`);
+    }
+    // Return to System Architecture before remaining checks
+    await sysRow.click();
+    await page.waitForFunction(() => document.getElementById('page-title')?.textContent === 'System Architecture');
+    await page.waitForFunction(() => !document.querySelector('#preview').hidden);
+
     // Page right-click -> New folder creates subfolder inside <stem>/ and stays visible under Wiki branch!
     await page.locator(`.report[data-filename="${orders.page.filename}"]`).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();

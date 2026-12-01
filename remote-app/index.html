@@ -383,19 +383,38 @@
       font: 600 11.5px/18px var(--font-mono);
       text-align: center;
     }
-    .page-state-dot {
+    .tree-badges {
       flex: none;
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
     }
-    .page-state-dot.is-open {
-      background: var(--danger);
-      box-shadow: 0 0 0 2px var(--danger-soft);
+    .tree-badge {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
     }
-    .page-state-dot.is-unread {
-      background: var(--accent);
-      box-shadow: 0 0 0 2px var(--accent-soft);
+    .tree-badge.is-open {
+      color: var(--danger);
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+    }
+    .tree-badge.is-unread {
+      color: var(--ok);
+      background: var(--ok-soft);
+      border-color: var(--ok-border);
     }
 
     .library-account {
@@ -523,6 +542,26 @@
     }
     .split-btn > .split-right {
       padding: 0 10px;
+    }
+    @keyframes ve-working-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.86); }
+    }
+    .toolbar-host-dot {
+      flex: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    .toolbar-host-dot.is-listening {
+      background: var(--ok);
+      box-shadow: 0 0 0 2px var(--ok-soft);
+    }
+    .toolbar-host-dot.is-working {
+      background: var(--warn);
+      box-shadow: 0 0 0 2px var(--warn-soft);
+      animation: ve-working-pulse 1.8s ease-in-out infinite;
     }
     .pill {
       display: inline-flex;
@@ -827,8 +866,17 @@
       color: var(--ink-3);
     }
     .hosts-pill.online { color: var(--ink-2); }
+    .hosts-pill.working { color: var(--warn); }
     .hosts-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); flex: none; }
     .hosts-pill.online .hosts-dot { background: var(--ok); }
+    .hosts-pill.working .hosts-dot {
+      background: var(--warn);
+      animation: ve-working-pulse 1.8s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .toolbar-host-dot.is-working,
+      .hosts-pill.working .hosts-dot { animation: none; }
+    }
     .comments-dispatch-bar .hosts-pill {
       padding: 2px 8px;
       border: 1px solid var(--border);
@@ -841,6 +889,12 @@
       border-color: var(--ok-border);
       background: var(--ok-soft);
       color: var(--ok);
+      font-weight: 550;
+    }
+    .comments-dispatch-bar .hosts-pill.working {
+      border-color: var(--warn-border);
+      background: var(--warn-soft);
+      color: var(--warn);
       font-weight: 550;
     }
 
@@ -2303,6 +2357,7 @@
             <button id="comments-toggle" class="btn split-right" type="button" aria-expanded="false" aria-controls="comments-panel" title="Comments" hidden>
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2.5v-10A7.5 7.5 0 0 1 10.5 4h3A7.5 7.5 0 0 1 21 11.5z"/></svg>
               <span>Comments</span>
+              <span id="comments-host-dot" class="toolbar-host-dot" hidden></span>
               <span id="comments-badge" class="pill" hidden>0</span>
             </button>
           </div>
@@ -3152,11 +3207,13 @@
       $('comments-toggle').hidden = true;
       setPickMode(false);
       setCommentsPanel(false);
+      stopListenersPoll();
       commentsRequest?.abort();
       commentsRequest = null;
       commentThreads = [];
       commentCounts = { open: 0, resolved: 0, total: 0 };
       commentListeners = null;
+      updateToolbarHostDot(null, false);
       currentPageVersion = null;
       commentAnchor = null;
       pendingWikiAnchor = null;
@@ -3552,59 +3609,161 @@
       let maxTs = Date.now();
       for (const p of pageList || []) {
         maxTs = Math.max(maxTs, parseIsoTs(p.lastAgentActivityAt));
+        for (const ts of p.agentResolvedTimes || []) {
+          maxTs = Math.max(maxTs, parseIsoTs(ts));
+        }
       }
       seenInitAt = new Date(maxTs).toISOString();
       try { localStorage.setItem(SEEN_INIT_KEY, seenInitAt); } catch {}
     }
-    function isPageUnread(page) {
-      if (!page || page.openComments > 0 || !page.lastAgentActivityAt) return false;
-      const agentTs = parseIsoTs(page.lastAgentActivityAt);
-      if (!agentTs) return false;
-      const baselineTs = Math.max(parseIsoTs(seenPagesMap[page.filename]), parseIsoTs(seenInitAt));
-      return agentTs > baselineTs;
+    function pageSeenAt(page) {
+      if (!page?.filename) return parseIsoTs(seenInitAt);
+      return Math.max(parseIsoTs(seenPagesMap[page.filename]), parseIsoTs(seenInitAt));
     }
-    function makePageStateDot(page) {
-      if (!page) return null;
-      if (page.openComments > 0) {
-        const dot = document.createElement('span');
-        dot.className = 'page-state-dot is-open';
-        dot.dataset.state = 'open';
-        dot.title = `${page.openComments} open comment${page.openComments === 1 ? '' : 's'} awaiting response`;
-        dot.setAttribute('aria-label', 'Open comments');
-        return dot;
+    function pageUnreadCount(page) {
+      if (!page) return 0;
+      const baselineTs = pageSeenAt(page);
+      if (Array.isArray(page.agentResolvedTimes)) {
+        let count = 0;
+        for (const ts of page.agentResolvedTimes) {
+          if (parseIsoTs(ts) > baselineTs) count += 1;
+        }
+        return count;
       }
-      if (isPageUnread(page)) {
-        const dot = document.createElement('span');
-        dot.className = 'page-state-dot is-unread';
-        dot.dataset.state = 'unread';
-        dot.title = 'Handled by agent · Unread';
-        dot.setAttribute('aria-label', 'Unread update');
-        return dot;
-      }
-      return null;
+      if (page.openComments > 0 || !page.lastAgentActivityAt) return 0;
+      return parseIsoTs(page.lastAgentActivityAt) > baselineTs ? 1 : 0;
     }
-    function syncPageRowStateDot(page) {
-      if (!page) return;
-      const row = [...$('list').querySelectorAll('.report')].find(el => el.dataset.filename === page.filename);
-      if (!row) return;
-      row.querySelector('.page-state-dot')?.remove();
-      const dot = makePageStateDot(page);
-      if (dot) row.append(dot);
+    function makeTreeBadges({ openCount = 0, unreadCount = 0, isContainer = false, ownOpen = 0, ownUnread = 0 } = {}) {
+      if (openCount <= 0 && unreadCount <= 0) return null;
+      const wrap = document.createElement('span');
+      wrap.className = 'tree-badges';
+      if (openCount > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'tree-badge is-open';
+        badge.dataset.state = 'open';
+        badge.textContent = String(openCount);
+        if (isContainer) {
+          if (ownOpen > 0 && openCount > ownOpen) {
+            badge.title = `${openCount} open comment${openCount === 1 ? '' : 's'} (${ownOpen} here, ${openCount - ownOpen} inside)`;
+          } else if (ownOpen > 0) {
+            badge.title = `${ownOpen} open comment${ownOpen === 1 ? '' : 's'} awaiting response`;
+          } else {
+            badge.title = `${openCount} open comment${openCount === 1 ? '' : 's'} inside`;
+          }
+        } else {
+          badge.title = `${openCount} open comment${openCount === 1 ? '' : 's'} awaiting response`;
+        }
+        badge.setAttribute('aria-label', `${openCount} open comment${openCount === 1 ? '' : 's'}`);
+        wrap.append(badge);
+      }
+      if (unreadCount > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'tree-badge is-unread';
+        badge.dataset.state = 'unread';
+        badge.textContent = String(unreadCount);
+        if (isContainer) {
+          if (ownUnread > 0 && unreadCount > ownUnread) {
+            badge.title = `${unreadCount} unread agent update${unreadCount === 1 ? '' : 's'} (${ownUnread} here, ${unreadCount - ownUnread} inside)`;
+          } else if (ownUnread > 0) {
+            badge.title = `${ownUnread} unread agent update${ownUnread === 1 ? '' : 's'}`;
+          } else {
+            badge.title = `${unreadCount} unread agent update${unreadCount === 1 ? '' : 's'} inside`;
+          }
+        } else {
+          badge.title = `${unreadCount} unread agent update${unreadCount === 1 ? '' : 's'}`;
+        }
+        badge.setAttribute('aria-label', `${unreadCount} unread agent update${unreadCount === 1 ? '' : 's'}`);
+        wrap.append(badge);
+      }
+      return wrap;
+    }
+    function applyTreeBadges(el, opts) {
+      if (!el) return;
+      const existing = el.querySelector(':scope > .tree-badges');
+      const next = makeTreeBadges(opts);
+      if (!next) {
+        existing?.remove();
+      } else if (existing) {
+        existing.replaceWith(next);
+      } else {
+        el.append(next);
+      }
+    }
+    function syncTreeStateBadges() {
+      const listEl = $('list');
+      if (!listEl) return;
+      const pageByFilename = new Map(pages.map(p => [p.filename, p]));
+      function walk(container) {
+        let openCount = 0;
+        let unreadCount = 0;
+        if (!container) return { openCount, unreadCount };
+        for (const el of container.children) {
+          if (el.classList.contains('folder')) {
+            const sub = walk(el.querySelector(':scope > .folder-children'));
+            applyTreeBadges(el.querySelector(':scope > summary'), {
+              openCount: sub.openCount,
+              unreadCount: sub.unreadCount,
+              isContainer: true,
+            });
+            openCount += sub.openCount;
+            unreadCount += sub.unreadCount;
+          } else if (el.classList.contains('wiki-branch')) {
+            const btn = el.querySelector(':scope > .wiki-parent-row > .report');
+            const page = btn ? pageByFilename.get(btn.dataset.filename) : null;
+            const ownOpen = page?.openComments || 0;
+            const ownUnread = pageUnreadCount(page);
+            const sub = walk(el.querySelector(':scope > .wiki-children'));
+            const totalOpen = ownOpen + sub.openCount;
+            const totalUnread = ownUnread + sub.unreadCount;
+            applyTreeBadges(btn, {
+              openCount: totalOpen,
+              unreadCount: totalUnread,
+              isContainer: true,
+              ownOpen,
+              ownUnread,
+            });
+            openCount += totalOpen;
+            unreadCount += totalUnread;
+          } else if (el.classList.contains('report')) {
+            const page = pageByFilename.get(el.dataset.filename);
+            const ownOpen = page?.openComments || 0;
+            const ownUnread = pageUnreadCount(page);
+            applyTreeBadges(el, {
+              openCount: ownOpen,
+              unreadCount: ownUnread,
+              isContainer: false,
+              ownOpen,
+              ownUnread,
+            });
+            openCount += ownOpen;
+            unreadCount += ownUnread;
+          }
+        }
+        return { openCount, unreadCount };
+      }
+      walk(listEl);
     }
     function markPageSeen(page) {
       if (!page?.filename) return;
-      const nextTs = Math.max(
+      const hadUnread = pageUnreadCount(page) > 0;
+      let nextTs = Math.max(
         Date.now(),
         parseIsoTs(page.lastAgentActivityAt),
         parseIsoTs(page.modified),
         parseIsoTs(seenPagesMap[page.filename]),
       );
+      for (const ts of page.agentResolvedTimes || []) {
+        nextTs = Math.max(nextTs, parseIsoTs(ts));
+      }
       const nextIso = new Date(nextTs).toISOString();
-      if (seenPagesMap[page.filename] !== nextIso) {
+      const changed = seenPagesMap[page.filename] !== nextIso;
+      if (changed) {
         seenPagesMap[page.filename] = nextIso;
         saveSeenPagesMap();
       }
-      syncPageRowStateDot(page);
+      if (hadUnread || changed) {
+        syncTreeStateBadges();
+      }
     }
 
     function revealPage(page) {
@@ -3650,8 +3809,17 @@
         label.className = 'report-title';
         label.textContent = pageRowName(page);
         button.append(treeIcon(wikiFolder ? 'wiki' : 'file'), label);
-        const dot = makePageStateDot(page);
-        if (dot) button.append(dot);
+        const ownOpen = page.openComments || 0;
+        const ownUnread = pageUnreadCount(page);
+        const sub = wikiFolder ? folderState(wikiFolder) : { openCount: 0, unreadCount: 0 };
+        const badges = makeTreeBadges({
+          openCount: ownOpen + sub.openCount,
+          unreadCount: ownUnread + sub.unreadCount,
+          isContainer: Boolean(wikiFolder),
+          ownOpen,
+          ownUnread,
+        });
+        if (badges) button.append(badges);
         return button;
       }
 
@@ -3694,6 +3862,24 @@
         for (const child of node.folders.values()) latest = Math.max(latest, folderLatestTs(child));
         folderTsMemo.set(node, latest);
         return latest;
+      }
+      const folderStateMemo = new WeakMap();
+      function folderState(node) {
+        if (folderStateMemo.has(node)) return folderStateMemo.get(node);
+        let openCount = 0;
+        let unreadCount = 0;
+        for (const page of node.pages) {
+          openCount += page.openComments || 0;
+          unreadCount += pageUnreadCount(page);
+        }
+        for (const child of node.folders.values()) {
+          const sub = folderState(child);
+          openCount += sub.openCount;
+          unreadCount += sub.unreadCount;
+        }
+        const state = { openCount, unreadCount };
+        folderStateMemo.set(node, state);
+        return state;
       }
       function appendNode(node, container) {
         // Pair plain subfolders with a sibling page of matching stem (Feishu-Wiki page-as-parent).
@@ -3740,6 +3926,9 @@
           label.className = 'folder-name';
           label.textContent = child.name;
           summary.append(treeIcon('chevron'), treeIcon('folder'), label);
+          const fState = folderState(child);
+          const fBadges = makeTreeBadges({ openCount: fState.openCount, unreadCount: fState.unreadCount, isContainer: true });
+          if (fBadges) summary.append(fBadges);
           details.append(summary);
           const children = document.createElement('div');
           children.className = 'folder-children';
@@ -3922,11 +4111,15 @@
       if (!historical && (changed || leaveHistory)) loadPreview(page);
       const isSamePagePoll = prevFilename === page.filename && !explicit && !changed && !leaveHistory;
       const editingComment = Boolean(openEditBoxId || openReplyBoxId);
-      if (changed || leaveHistory || commentThreads.some(t => t.filename !== page.filename) || !currentPageVersion) {
+      const willLoadComments = changed || leaveHistory || commentThreads.some(t => t.filename !== page.filename) || !currentPageVersion;
+      if (willLoadComments) {
         void loadComments(page.filename, true);
       } else if (commentsChanged && (!isSamePagePoll || !editingComment)) {
         void reloadActiveComments(true);
+      } else if (explicit && page.entityId && canEdit()) {
+        void refreshListeners();
       }
+      syncListenersPoll();
     }
 
     function hashFilename() {
@@ -4179,9 +4372,17 @@
       else loadPages();
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden || !authenticated) return;
+      if (document.hidden) {
+        stopListenersPoll();
+        return;
+      }
+      if (!authenticated) return;
+      syncListenersPoll();
       if (isSkillsMode()) void loadSkillsOverview(true);
-      else loadPages();
+      else {
+        void loadPages();
+        void refreshListeners();
+      }
     });
     setInterval(() => {
       if (document.hidden || !authenticated) return;
@@ -5419,6 +5620,58 @@
         listenersPollTimer = null;
       }
     }
+    function parseHostStatus(listeners) {
+      const hosts = listeners?.hosts ?? [];
+      const hostCount = listeners?.hostCount ?? hosts.length;
+      const listeningCount = listeners?.listeningCount ?? hosts.filter(h => h.state !== 'working').length;
+      const workingCount = listeners?.workingCount ?? hosts.filter(h => h.state === 'working').length;
+      const mode = listeningCount > 0 ? 'listening' : (workingCount > 0 ? 'working' : 'offline');
+      return { hostCount, listeningCount, workingCount, hosts, mode };
+    }
+    function formatHostTooltipLine(h) {
+      const base = h.clients?.length ? `${h.ip} (${h.clients.join(', ')})` : h.ip;
+      return h.state === 'working' ? `${base} · Working` : base;
+    }
+    function applyHostsPill(pillEl, textEl, listeners, emptyTitle) {
+      const { hostCount, hosts, mode } = parseHostStatus(listeners);
+      pillEl.classList.toggle('online', mode === 'listening');
+      pillEl.classList.toggle('working', mode === 'working');
+      const unit = hostCount === 1 ? 'host' : 'hosts';
+      textEl.textContent = mode === 'working' ? `${hostCount} ${unit} · Working` : `${hostCount} ${unit}`;
+      pillEl.title = hosts.length ? hosts.map(formatHostTooltipLine).join('\n') : emptyTitle;
+    }
+    function updateToolbarHostDot(listeners, visible) {
+      const dot = $('comments-host-dot');
+      if (!dot) return;
+      if (!visible) {
+        dot.hidden = true;
+        dot.classList.remove('is-listening', 'is-working');
+        dot.removeAttribute('title');
+        dot.removeAttribute('data-state');
+        dot.removeAttribute('aria-label');
+        return;
+      }
+      const { hostCount, listeningCount, workingCount, hosts, mode } = parseHostStatus(listeners);
+      if (hostCount <= 0 || mode === 'offline') {
+        dot.hidden = true;
+        dot.classList.remove('is-listening', 'is-working');
+        dot.removeAttribute('title');
+        dot.removeAttribute('data-state');
+        dot.removeAttribute('aria-label');
+        return;
+      }
+      dot.hidden = false;
+      dot.classList.toggle('is-listening', mode === 'listening');
+      dot.classList.toggle('is-working', mode === 'working');
+      dot.dataset.state = mode;
+      const headline = mode === 'listening'
+        ? (workingCount > 0
+          ? `${listeningCount} listening, ${workingCount} working`
+          : `${listeningCount} ${listeningCount === 1 ? 'host' : 'hosts'} listening`)
+        : `${workingCount} ${workingCount === 1 ? 'host' : 'hosts'} working`;
+      dot.title = hosts.length ? `${headline}\n${hosts.map(formatHostTooltipLine).join('\n')}` : headline;
+      dot.setAttribute('aria-label', headline);
+    }
     async function refreshListeners() {
       if (!authenticated || document.hidden) return;
       if (isSkillsMode()) {
@@ -5436,22 +5689,27 @@
         } catch {}
         return;
       }
-      if (!commentsPanelOpen || !selected?.entityId || !canEdit()) return;
+      if (!selected?.entityId || !canEdit()) return;
       const filename = selected.filename;
       try {
         const data = await apiRequest('/api/pages/' + encodeURIComponent(filename) + '/listeners');
-        if (selected?.filename !== filename) return;
+        if (selected?.filename !== filename || isSkillsMode()) return;
         commentListeners = data.listeners || null;
         updateDispatchBar();
       } catch {}
     }
     function syncListenersPoll() {
       stopListenersPoll();
-      if (!commentsPanelOpen || !authenticated) return;
-      if (isSkillsMode() && selectedSkillId) {
-        listenersPollTimer = setInterval(() => { void refreshListeners(); }, 5000);
-      } else if (selected?.entityId && canEdit()) {
-        listenersPollTimer = setInterval(() => { void refreshListeners(); }, 5000);
+      if (!authenticated || document.hidden) return;
+      if (isSkillsMode()) {
+        if (commentsPanelOpen && selectedSkillId) {
+          listenersPollTimer = setInterval(() => { void refreshListeners(); }, 5000);
+        }
+        return;
+      }
+      if (selected?.entityId && canEdit()) {
+        const intervalMs = commentsPanelOpen ? 5000 : 10000;
+        listenersPollTimer = setInterval(() => { void refreshListeners(); }, intervalMs);
       }
     }
     function updateDispatchBar() {
@@ -5460,27 +5718,18 @@
         $('comments-dispatch-bar').hidden = !hasExp;
         $('comments-lock-note').hidden = !hasExp || isSkillsEditable();
         $('comment-composer').hidden = !hasExp || !isSkillsEditable();
+        const listeners = commentListeners || skillsData?.listeners || null;
+        updateToolbarHostDot(listeners, hasExp);
         if (!hasExp) return;
-        const hostCount = commentListeners?.hostCount ?? skillsData?.listeners?.hostCount ?? 0;
-        const hosts = commentListeners?.hosts ?? skillsData?.listeners?.hosts ?? [];
-        $('comments-hosts').classList.toggle('online', hostCount > 0);
-        $('comments-hosts-text').textContent = `${hostCount} ${hostCount === 1 ? 'host' : 'hosts'}`;
-        $('comments-hosts').title = hosts.length
-          ? hosts.map(h => h.clients?.length ? `${h.ip} (${h.clients.join(', ')})` : h.ip).join('\n')
-          : 'No connected skill agents';
+        applyHostsPill($('comments-hosts'), $('comments-hosts-text'), listeners, 'No connected skill agents');
         return;
       }
       $('comments-lock-note').hidden = true;
       const showBar = Boolean(selected?.entityId) && canEdit();
       $('comments-dispatch-bar').hidden = !showBar;
+      updateToolbarHostDot(commentListeners, showBar);
       if (!showBar) return;
-      const hostCount = commentListeners?.hostCount ?? 0;
-      const hosts = commentListeners?.hosts ?? [];
-      $('comments-hosts').classList.toggle('online', hostCount > 0);
-      $('comments-hosts-text').textContent = `${hostCount} ${hostCount === 1 ? 'host' : 'hosts'}`;
-      $('comments-hosts').title = hosts.length
-        ? hosts.map(h => h.clients?.length ? `${h.ip} (${h.clients.join(', ')})` : h.ip).join('\n')
-        : 'No connected hosts';
+      applyHostsPill($('comments-hosts'), $('comments-hosts-text'), commentListeners, 'No connected hosts');
     }
     function setCommentsPanel(open) {
       commentsPanelOpen = Boolean(open) && hasActiveTarget();
@@ -5488,10 +5737,10 @@
       $('comments-toggle').setAttribute('aria-expanded', String(commentsPanelOpen));
       $('comments-toggle').classList.toggle('active', commentsPanelOpen);
       if (!commentsPanelOpen) {
-        stopListenersPoll();
         if (pickMode) setPickMode(false);
         sendToIframe({ type: 've-comment:draft-box', selector: '' });
         sendToIframe({ type: 've-comment:hover', id: '' });
+        syncListenersPoll();
       }
       syncResizers();
       if (commentsPanelOpen && hasActiveTarget()) {
@@ -6169,21 +6418,30 @@
       const item = pages.find(p => p.filename === filename);
       if (!item) return;
       const nextAgentAt = pageData ? (pageData.lastAgentActivityAt ?? null) : item.lastAgentActivityAt;
+      const nextResolvedTimes = pageData && Array.isArray(pageData.agentResolvedTimes)
+        ? pageData.agentResolvedTimes
+        : (item.agentResolvedTimes || []);
+      const prevResolvedTimes = item.agentResolvedTimes || [];
+      const resolvedTimesChanged = prevResolvedTimes.length !== nextResolvedTimes.length
+        || prevResolvedTimes.some((t, idx) => t !== nextResolvedTimes[idx]);
       const nextResolved = counts.resolved ?? item.resolvedComments;
       const changed = item.openComments !== counts.open
         || item.totalComments !== counts.total
         || item.resolvedComments !== nextResolved
-        || item.lastAgentActivityAt !== nextAgentAt;
+        || item.lastAgentActivityAt !== nextAgentAt
+        || resolvedTimesChanged;
       if (changed) {
         item.openComments = counts.open;
         item.resolvedComments = nextResolved;
         item.totalComments = counts.total;
         item.lastAgentActivityAt = nextAgentAt;
+        item.agentResolvedTimes = nextResolvedTimes;
         if (selected?.filename === filename) {
           selected.openComments = counts.open;
           selected.resolvedComments = nextResolved;
           selected.totalComments = counts.total;
           selected.lastAgentActivityAt = nextAgentAt;
+          selected.agentResolvedTimes = nextResolvedTimes;
         }
         renderList();
       }
@@ -7137,13 +7395,10 @@
 
     function renderSkillsHostsBadge() {
       const listeners = skillsData?.listeners;
-      const hostCount = listeners?.hostCount ?? 0;
-      const hosts = listeners?.hosts ?? [];
-      $('skills-hosts-pill').classList.toggle('online', hostCount > 0);
-      $('skills-hosts-text').textContent = `${hostCount} ${hostCount === 1 ? 'host' : 'hosts'}`;
-      $('skills-hosts-pill').title = hosts.length
-        ? hosts.map(h => h.clients?.length ? `${h.ip} (${h.clients.join(', ')})` : h.ip).join('\n')
-        : 'No connected skill agents';
+      applyHostsPill($('skills-hosts-pill'), $('skills-hosts-text'), listeners, 'No connected skill agents');
+      if (isSkillsMode()) {
+        updateToolbarHostDot(commentListeners || listeners, Boolean(selectedSkillExplainer()));
+      }
     }
 
     function renderSkillsLockCard() {

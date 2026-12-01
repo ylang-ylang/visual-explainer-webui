@@ -1180,6 +1180,7 @@ async function readPage(filename) {
       resolvedComments: activity.resolved,
       totalComments: activity.total,
       lastAgentActivityAt: activity.lastAgentActivityAt,
+      agentResolvedTimes: activity.agentResolvedTimes,
       ...catalog.location(filename),
     };
   } catch (error) {
@@ -2011,8 +2012,18 @@ const http = createServer(async (req, res) => {
         (apiParts[0] === 'pages' && apiParts.length === 2 && req.method === 'PUT') ||
         (apiParts[0] === 'pages' && apiParts[2] === 'restore' && apiParts.length === 3 && req.method === 'POST') ||
         (apiParts[0] === 'skills' && apiParts[1] === 'explainers' && apiParts.length >= 3 && req.method === 'PUT');
+      let apiAuth = null;
+      const touchWorkingForAuth = (authObj) => {
+        if (!authObj) return;
+        if (authObj.role === 'agent') {
+          events.touchWorking({ entityId: authObj.entityId, tokenId: authObj.tokenId, ip: req.socket?.remoteAddress });
+        } else if (authObj.role === 'skill-editor') {
+          skillEvents.touchWorking({ entityId: '__skills__', tokenId: authObj.keyId, ip: req.socket?.remoteAddress });
+        }
+      };
       const runApi = async () => {
         const auth = identity(req);
+        apiAuth = auth;
         const parts = apiParts;
         const isWorkspaceMember = auth.role === 'admin' || auth.role === 'user';
         const originalRead = originalReadonly(parts, req.method);
@@ -2200,6 +2211,7 @@ const http = createServer(async (req, res) => {
               const coversInput = req.headers['x-ve-covers'] ?? url.searchParams.get('covers');
               const note = cleanNote(url.searchParams.get('note') ?? req.headers['x-ve-note']);
               skills.verifyExplainerHash(explainerId, { covers: coversInput, skillHash });
+              touchWorkingForAuth(auth);
               const { rendered, saved } = await runRender(async () => {
                 const verified = await catalog.run(async () => {
                   requireSkillsEditEnabled();
@@ -2612,6 +2624,7 @@ const http = createServer(async (req, res) => {
             try { html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
             catch { throw new ApiError(400, 'HTML must be valid UTF-8'); }
             const note = cleanNote(url.searchParams.get('note') ?? req.headers['x-ve-note']);
+            touchWorkingForAuth(auth);
             const result = requireRender(await renderQueued({ filename: `${randomUUID()}.html`, html }, true, undefined, location, bytes, note, {
               preflight() {
                 catalog.entity(id);
@@ -3020,10 +3033,11 @@ const http = createServer(async (req, res) => {
       };
       const outerOriginalRead = originalReadonly(apiParts, req.method);
       const outerMutation = !['GET', 'HEAD'].includes(req.method) && !outerOriginalRead;
-      if (outerMutation && !isRenderRoute) {
-        return await catalog.run(runApi);
-      }
-      return await runApi();
+      const apiResult = outerMutation && !isRenderRoute
+        ? await catalog.run(runApi)
+        : await runApi();
+      if (outerMutation) touchWorkingForAuth(apiAuth);
+      return apiResult;
     }
     if (url.pathname !== '/mcp') return send(res, 404, 'Not found');
     if (!equal(req.headers.authorization ?? '', `Bearer ${token}`)) {

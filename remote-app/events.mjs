@@ -108,10 +108,11 @@ function matchesEvent(sub, event) {
   return true;
 }
 
-export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialEventId = 0, monotonicTimestampIds = false } = {}) {
+export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialEventId = 0, monotonicTimestampIds = false, workingLeaseMs = 120000 } = {}) {
   const historyLimit = Number.isInteger(maxHistory) && maxHistory >= 0 ? maxHistory : 200;
   const heartbeatIntervalMs = Number.isFinite(heartbeatMs) && heartbeatMs >= 0 ? heartbeatMs : 25000;
   const useTimestampIds = Boolean(monotonicTimestampIds);
+  const workingGraceMs = Number.isFinite(workingLeaseMs) && workingLeaseMs >= 0 ? workingLeaseMs : 120000;
 
   let nextEventId = Number.isSafeInteger(initialEventId) && initialEventId > 0
     ? initialEventId
@@ -119,7 +120,48 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
   let nextSubId = 0;
   const history = [];
   const subscribers = new Set();
+  const workingLeases = new Map();
   const detachHandlers = new WeakMap();
+
+  function pruneWorkingLeases(now = Date.now()) {
+    for (const [key, lease] of workingLeases) {
+      if (lease.expiresAt <= now || (lease.tokenExpiresAtMs !== null && lease.tokenExpiresAtMs <= now)) {
+        workingLeases.delete(key);
+      }
+    }
+  }
+
+  function setWorkingLease({ entityId, filename, ip, client, tokenId, inScope, expiresAt: tokenExpiresAt }) {
+    if (workingGraceMs <= 0) return;
+    const now = Date.now();
+    const tokenExpMs = parseExpiresAtMs(tokenExpiresAt);
+    let expiresAt = now + workingGraceMs;
+    if (tokenExpMs !== null) expiresAt = Math.min(expiresAt, tokenExpMs);
+    if (expiresAt <= now) return;
+    const key = `${tokenId || ip}:${entityId ?? '*'}:${filename ?? '*'}`;
+    const prev = workingLeases.get(key);
+    workingLeases.set(key, {
+      entityId,
+      filename,
+      ip,
+      client,
+      tokenId,
+      inScope,
+      tokenExpiresAtMs: tokenExpMs,
+      startedAt: prev?.startedAt ?? now,
+      expiresAt,
+    });
+  }
+
+  function clearSupersededWorkingLeases({ tokenId, ip, entityId }) {
+    for (const [key, lease] of workingLeases) {
+      const sameToken = Boolean(tokenId && lease.tokenId && lease.tokenId === tokenId);
+      const sameHostEntity = !tokenId && !lease.tokenId && lease.ip === ip && lease.entityId === entityId;
+      if (sameToken || sameHostEntity) {
+        workingLeases.delete(key);
+      }
+    }
+  }
 
   function clearExpiryTimer(sub) {
     if (sub.expiryTimer !== null) {
@@ -249,6 +291,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
           sendJsonEvent(sub.res, outEvent);
           deliveredConnections += 1;
           deliveredIps.add(sub.ip);
+          setWorkingLease(sub);
         } catch {
           // Socket already closed during write.
         }
@@ -332,7 +375,18 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
 
     if (isOnce && replay.length > 0) {
       const outEvent = transformFn ? transformFn(replay[0]) : replay[0];
-      if (!res.writableEnded && !res.destroyed) sendJsonEvent(res, outEvent);
+      if (!res.writableEnded && !res.destroyed) {
+        sendJsonEvent(res, outEvent);
+        setWorkingLease({
+          entityId: subEntityId,
+          filename: subFilename,
+          ip: resolvedIp,
+          client: cleanClient,
+          tokenId: subTokenId,
+          inScope: scopeFn,
+          expiresAt: expiresAtMs,
+        });
+      }
       return { id: null, replayed: true, event: outEvent };
     }
 
@@ -364,6 +418,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
     };
 
     if (isOnce) {
+      clearSupersededWorkingLeases(sub);
       subscribers.add(sub);
       attachCleanup(req, res, sub);
       sub.timer = setTimeout(() => {
@@ -402,6 +457,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       return { id: null, replayed: false, event: null };
     }
 
+    clearSupersededWorkingLeases(sub);
     subscribers.add(sub);
     attachCleanup(req, res, sub);
 
@@ -436,7 +492,36 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
     return { id: sub.id, replayed: replay.length > 0, event: null };
   }
 
+  function touchWorking({ entityId = null, tokenId = null, ip = null } = {}) {
+    const now = Date.now();
+    pruneWorkingLeases(now);
+    if (workingGraceMs <= 0) return 0;
+    const resolvedIp = ip !== undefined && ip !== null && ip !== '' ? normalizeClientIp(ip) : null;
+    let touched = 0;
+    for (const [key, lease] of workingLeases) {
+      const actorMatches = tokenId
+        ? lease.tokenId === tokenId
+        : (resolvedIp !== null && lease.ip === resolvedIp);
+      if (!actorMatches) continue;
+      const scopeMatches = entityId === null || entityId === undefined
+        || matchesScope(lease.entityId, entityId, lease.inScope);
+      if (!scopeMatches) continue;
+      let nextExp = now + workingGraceMs;
+      if (lease.tokenExpiresAtMs !== null) nextExp = Math.min(nextExp, lease.tokenExpiresAtMs);
+      if (nextExp <= now) {
+        workingLeases.delete(key);
+      } else {
+        lease.expiresAt = nextExp;
+        touched += 1;
+      }
+    }
+    return touched;
+  }
+
   function hostSummary({ entityId = null, filename = null, inScope = null } = {}) {
+    const now = Date.now();
+    pruneWorkingLeases(now);
+
     const matching = [];
     for (const sub of [...subscribers]) {
       if (sub.res.writableEnded || sub.res.destroyed) {
@@ -449,43 +534,109 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       if (scopeOk && fileOk) matching.push(sub);
     }
 
+    const matchingLeases = [];
+    for (const lease of workingLeases.values()) {
+      const scopeFn = typeof inScope === 'function' ? inScope : lease.inScope;
+      const scopeOk = matchesScope(lease.entityId, entityId, scopeFn);
+      const fileOk = !lease.filename || !filename || lease.filename === filename;
+      if (scopeOk && fileOk) matchingLeases.push(lease);
+    }
+
     const byIp = new Map();
     for (const sub of matching) {
       let entry = byIp.get(sub.ip);
       if (!entry) {
         entry = {
           ip: sub.ip,
+          state: 'listening',
           connections: 0,
           clients: new Set(),
           scopes: new Set(),
+          tokenIds: new Set(),
           connectedAt: sub.connectedAt,
         };
         byIp.set(sub.ip, entry);
       }
       entry.connections += 1;
+      entry.state = 'listening';
       if (sub.client) entry.clients.add(sub.client);
+      if (sub.tokenId) entry.tokenIds.add(sub.tokenId);
       entry.scopes.add(sub.filename ? 'file' : 'folder');
       if (sub.connectedAt < entry.connectedAt) entry.connectedAt = sub.connectedAt;
     }
 
+    for (const lease of matchingLeases) {
+      const startedIso = new Date(lease.startedAt).toISOString();
+      let entry = byIp.get(lease.ip);
+      if (!entry) {
+        entry = {
+          ip: lease.ip,
+          state: 'working',
+          connections: 0,
+          clients: new Set(),
+          scopes: new Set(),
+          tokenIds: new Set(),
+          connectedAt: startedIso,
+        };
+        byIp.set(lease.ip, entry);
+      }
+      if (lease.client) entry.clients.add(lease.client);
+      if (lease.tokenId) entry.tokenIds.add(lease.tokenId);
+      entry.scopes.add(lease.filename ? 'file' : 'folder');
+      if (startedIso < entry.connectedAt) entry.connectedAt = startedIso;
+    }
+
     const hosts = [...byIp.values()].map(entry => ({
       ip: entry.ip,
+      state: entry.state,
       connections: entry.connections,
       clients: [...entry.clients],
       scopes: [...entry.scopes],
+      tokenIds: [...entry.tokenIds],
       connectedAt: entry.connectedAt,
     }));
+
+    const listeningCount = hosts.filter(h => h.state === 'listening').length;
+    const workingCount = hosts.filter(h => h.state === 'working').length;
 
     return {
       hostCount: hosts.length,
       connectionCount: matching.length,
+      listeningCount,
+      workingCount,
       hosts,
     };
+  }
+
+  function tokenActivitySummary() {
+    pruneWorkingLeases();
+    const summary = {};
+    for (const sub of [...subscribers]) {
+      if (sub.res.writableEnded || sub.res.destroyed) {
+        cleanup(sub);
+        continue;
+      }
+      if (!sub.tokenId) continue;
+      const entry = summary[sub.tokenId] ?? (summary[sub.tokenId] = { listeningCount: 0, workingCount: 0, state: 'listening' });
+      entry.listeningCount += 1;
+    }
+    for (const lease of workingLeases.values()) {
+      if (!lease.tokenId) continue;
+      const entry = summary[lease.tokenId] ?? (summary[lease.tokenId] = { listeningCount: 0, workingCount: 0, state: 'working' });
+      entry.workingCount += 1;
+    }
+    for (const entry of Object.values(summary)) {
+      entry.state = entry.listeningCount > 0 ? 'listening' : 'working';
+    }
+    return summary;
   }
 
   function disconnectByToken(tokenId, reason = 'Token revoked') {
     if (!tokenId) return 0;
     let count = 0;
+    for (const [key, lease] of workingLeases) {
+      if (lease.tokenId === tokenId) workingLeases.delete(key);
+    }
     for (const sub of [...subscribers]) {
       if (sub.tokenId === tokenId) {
         if (terminateSubscriber(sub, { statusCode: 401, status: 'key_expired', error: reason })) {
@@ -498,6 +649,16 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
 
   function updateTokenExpiry(tokenId, expiresAt) {
     if (!tokenId) return 0;
+    const ms = parseExpiresAtMs(expiresAt);
+    const now = Date.now();
+    for (const [key, lease] of workingLeases) {
+      if (lease.tokenId !== tokenId) continue;
+      lease.tokenExpiresAtMs = ms;
+      if (ms !== null) {
+        if (ms <= now) workingLeases.delete(key);
+        else lease.expiresAt = Math.min(lease.expiresAt, ms);
+      }
+    }
     let count = 0;
     for (const sub of [...subscribers]) {
       if (sub.tokenId === tokenId) {
@@ -511,6 +672,11 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
   function disconnectByEntity(entityId, reason = 'Folder deleted') {
     if (!entityId) return 0;
     let count = 0;
+    for (const [key, lease] of workingLeases) {
+      if (lease.entityId === null || lease.entityId === undefined) continue;
+      const matches = lease.entityId === entityId || (typeof lease.inScope === 'function' && Boolean(lease.inScope(entityId, lease.entityId)));
+      if (matches) workingLeases.delete(key);
+    }
     for (const sub of [...subscribers]) {
       if (sub.entityId === null || sub.entityId === undefined) continue;
       const matches = sub.entityId === entityId || (typeof sub.inScope === 'function' && Boolean(sub.inScope(entityId, sub.entityId)));
@@ -524,6 +690,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
   }
 
   function closeAll() {
+    workingLeases.clear();
     for (const sub of [...subscribers]) {
       cleanup(sub);
       try {
@@ -539,5 +706,5 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
     }
   }
 
-  return { emit, subscribe, hostSummary, disconnectByToken, updateTokenExpiry, disconnectByEntity, closeAll };
+  return { emit, subscribe, hostSummary, touchWorking, tokenActivitySummary, disconnectByToken, updateTokenExpiry, disconnectByEntity, closeAll };
 }

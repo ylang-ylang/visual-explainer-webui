@@ -647,3 +647,96 @@ test('disconnectByToken, updateTokenExpiry, and disconnectByEntity terminate onl
     await srv.close();
   }
 });
+
+test('workingLeases track once=1 delivery, touchWorking renewal, reconnect superseding, and revocation/expiry cleanup', async () => {
+  const hub = createEventHub({ heartbeatMs: 0, workingLeaseMs: 260 });
+  const srv = await startTestServer(hub);
+  try {
+    // 1. Live once=1 delivery transitions token to working state
+    const wait1 = httpGet(
+      srv.baseUrl,
+      '/events?once=1&timeout=30&entityId=proj&filename=a.html&ip=10.2.0.1&tokenId=tok_w1&client=ve-watch',
+    );
+    await waitUntil(() => hub.hostSummary({ entityId: 'proj', filename: 'a.html' }).listeningCount === 1);
+    assert.deepEqual(hub.tokenActivitySummary().tok_w1, { listeningCount: 1, workingCount: 0, state: 'listening' });
+
+    const emitted = hub.emit({ type: 'comment.created', entityId: 'proj', filename: 'a.html', path: 'a.html' });
+    assert.equal(emitted.deliveredConnections, 1);
+    const res1 = await wait1;
+    assert.equal(res1.status, 200);
+
+    const working = hub.hostSummary({ entityId: 'proj', filename: 'a.html' });
+    assert.equal(working.hostCount, 1);
+    assert.equal(working.connectionCount, 0);
+    assert.equal(working.listeningCount, 0);
+    assert.equal(working.workingCount, 1);
+    assert.equal(working.hosts[0].state, 'working');
+    assert.deepEqual(working.hosts[0].tokenIds, ['tok_w1']);
+    assert.deepEqual(working.hosts[0].clients, ['ve-watch']);
+    assert.deepEqual(hub.tokenActivitySummary().tok_w1, { listeningCount: 0, workingCount: 1, state: 'working' });
+
+    // Unrelated token touchWorking does not fabricate a lease
+    assert.equal(hub.touchWorking({ entityId: 'proj', tokenId: 'tok_unknown', ip: '10.2.0.99' }), 0);
+
+    // 2. touchWorking extends active working lease past initial 260ms TTL
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(hub.touchWorking({ entityId: 'proj', tokenId: 'tok_w1', ip: '10.2.0.1' }), 1);
+    await new Promise(r => setTimeout(r, 150));
+    // 300ms total elapsed (> 260ms original TTL), still working thanks to touchWorking!
+    assert.equal(hub.hostSummary({ entityId: 'proj', filename: 'a.html' }).workingCount, 1);
+
+    // 3. Reconnecting with same tokenId supersedes working lease -> listeningCount=1, workingCount=0
+    const sseReconnect = await openSse(srv.baseUrl, '/events?entityId=proj&ip=10.2.0.1&tokenId=tok_w1&client=ve-watch');
+    await sseReconnect.waitFor(b => b.kind === 'comment' && b.comment === 'connected');
+    const backOnline = hub.hostSummary({ entityId: 'proj', filename: 'a.html' });
+    assert.equal(backOnline.hostCount, 1);
+    assert.equal(backOnline.listeningCount, 1);
+    assert.equal(backOnline.workingCount, 0);
+    assert.equal(backOnline.hosts[0].state, 'listening');
+    assert.deepEqual(hub.tokenActivitySummary().tok_w1, { listeningCount: 1, workingCount: 0, state: 'listening' });
+    sseReconnect.close();
+    await waitUntil(() => hub.hostSummary({ entityId: 'proj' }).hostCount === 0);
+
+    // 4. disconnectByToken clears active working lease immediately
+    const wait2 = httpGet(srv.baseUrl, '/events?once=1&timeout=30&entityId=proj&ip=10.2.0.2&tokenId=tok_rev');
+    await waitUntil(() => hub.hostSummary({ entityId: 'proj' }).listeningCount === 1);
+    hub.emit({ type: 'comment.created', entityId: 'proj', filename: 'a.html', path: 'a.html' });
+    await wait2;
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).workingCount, 1);
+    hub.disconnectByToken('tok_rev', 'Revoked');
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).workingCount, 0);
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).hostCount, 0);
+    assert.equal(hub.tokenActivitySummary().tok_rev, undefined);
+
+    // 5. updateTokenExpiry (past timestamp) clears working lease immediately
+    const wait3 = httpGet(srv.baseUrl, '/events?once=1&timeout=30&entityId=proj&ip=10.2.0.3&tokenId=tok_exp');
+    await waitUntil(() => hub.hostSummary({ entityId: 'proj' }).listeningCount === 1);
+    hub.emit({ type: 'comment.created', entityId: 'proj', filename: 'a.html', path: 'a.html' });
+    await wait3;
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).workingCount, 1);
+    hub.updateTokenExpiry('tok_exp', new Date(Date.now() - 1000).toISOString());
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).workingCount, 0);
+
+    // 6. disconnectByEntity clears working lease immediately
+    const wait4 = httpGet(srv.baseUrl, '/events?once=1&timeout=30&entityId=doomed2&ip=10.2.0.4&tokenId=tok_del');
+    await waitUntil(() => hub.hostSummary({ entityId: 'doomed2' }).listeningCount === 1);
+    hub.emit({ type: 'comment.created', entityId: 'doomed2', filename: 'a.html', path: 'a.html' });
+    await wait4;
+    assert.equal(hub.hostSummary({ entityId: 'doomed2' }).workingCount, 1);
+    hub.disconnectByEntity('doomed2', 'Deleted');
+    assert.equal(hub.hostSummary({ entityId: 'doomed2' }).workingCount, 0);
+
+    // 7. Natural TTL expiry prunes working lease cleanly
+    const wait5 = httpGet(srv.baseUrl, '/events?once=1&timeout=30&entityId=proj&ip=10.2.0.5&tokenId=tok_ttl');
+    await waitUntil(() => hub.hostSummary({ entityId: 'proj' }).listeningCount === 1);
+    hub.emit({ type: 'comment.created', entityId: 'proj', filename: 'a.html', path: 'a.html' });
+    await wait5;
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).workingCount, 1);
+    await new Promise(r => setTimeout(r, 310));
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).workingCount, 0);
+    assert.equal(hub.hostSummary({ entityId: 'proj' }).hostCount, 0);
+    assert.equal(hub.tokenActivitySummary().tok_ttl, undefined);
+  } finally {
+    await srv.close();
+  }
+});
