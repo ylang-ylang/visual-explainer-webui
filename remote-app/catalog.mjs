@@ -245,6 +245,26 @@ export async function createCatalog(outputDir) {
   }
   const copyDirectories = () => new Map([...directories].map(([id, paths]) => [id, new Set(paths)]));
   const addParents = (next, id, path) => { if (id !== null) for (const parent of parents(path)) next.get(id).add(parent); };
+  function pruneEmptyPairedDirs(nextEntities, nextPages, nextDirectories, id, startDir) {
+    if (id === null || !startDir) return;
+    const dirs = nextDirectories.get(id);
+    if (!dirs) return;
+    let current = startDir;
+    while (current) {
+      if (!dirs.has(current)) break;
+      const isPairedWithPage = [...nextPages.values()].some(
+        entry => entry.entityId === id && pageStem(entry.path) === current
+      );
+      if (!isPairedWithPage) break;
+      const hasContent =
+        [...nextPages.values()].some(entry => entry.entityId === id && entry.path.startsWith(current + '/')) ||
+        [...dirs].some(folder => folder.startsWith(current + '/')) ||
+        [...nextEntities.values()].some(entry => entry.parent?.entityId === id && inside(entry.parent.path, current));
+      if (hasContent) break;
+      dirs.delete(current);
+      current = current.includes('/') ? current.slice(0, current.lastIndexOf('/')) : '';
+    }
+  }
   function rootCollision(name, except = null) {
     if ([...entities.values()].some(entry => !entry.parent && entry.name === name && entry.id !== except) ||
         [...pages.values()].some(entry => entry.entityId === null && entry.path === name)) throw new ApiError(409, 'Destination already exists');
@@ -339,6 +359,9 @@ export async function createCatalog(outputDir) {
       if (old.entityId === id && old.path === path && pages.has(filename)) return;
       const next = new Map(pages), folders = copyDirectories();
       next.set(filename, { entityId: id, path }); addParents(folders, id, path);
+      if (old.entityId !== null && old.path.includes('/')) {
+        pruneEmptyPairedDirs(entities, next, folders, old.entityId, old.path.slice(0, old.path.lastIndexOf('/')));
+      }
       await persist(entities, next, folders);
     },
     async movePage(filename, targetEntityId, targetPath, scope = undefined) {
@@ -355,14 +378,33 @@ export async function createCatalog(outputDir) {
         return { moved: false, filename, entityId: targetEntityId, path: targetPath };
       }
       const fromStem = pageStem(old.path);
+      if (old.entityId !== null && targetEntityId !== null) {
+        const toStemCheck = logicalPath(pageStem(targetPath));
+        const relTarget = this.relative(old.entityId, targetEntityId, toStemCheck);
+        if (relTarget !== null && relTarget !== fromStem && inside(relTarget, fromStem)) {
+          throw new ApiError(409, 'Cannot move a page into itself or its descendants');
+        }
+      }
       const hasWikiChildren = old.entityId !== null && (
-        directories.get(old.entityId).has(fromStem) ||
         [...directories.get(old.entityId)].some(folder => folder.startsWith(fromStem + '/')) ||
         [...pages.entries()].some(([name, entry]) => name !== filename && entry.entityId === old.entityId && entry.path.startsWith(fromStem + '/')) ||
         [...entities.values()].some(entry => entry.parent?.entityId === old.entityId && inside(entry.parent.path, fromStem))
       );
       if (!hasWikiChildren) {
-        await this.assign(filename, targetEntityId, targetPath);
+        this.validateLocation(filename, targetEntityId, targetPath);
+        const nextPages = new Map(pages), nextDirectories = copyDirectories();
+        nextPages.set(filename, { entityId: targetEntityId, path: targetPath });
+        addParents(nextDirectories, targetEntityId, targetPath);
+        if (old.entityId !== null) {
+          if (nextDirectories.get(old.entityId).has(fromStem) &&
+              !(old.entityId === targetEntityId && pageStem(targetPath) === fromStem)) {
+            nextDirectories.get(old.entityId).delete(fromStem);
+          }
+          const oldDir = old.path.includes('/') ? old.path.slice(0, old.path.lastIndexOf('/')) : '';
+          pruneEmptyPairedDirs(entities, nextPages, nextDirectories, old.entityId, oldDir);
+        }
+        check(entities, nextPages, nextDirectories);
+        await persist(entities, nextPages, nextDirectories);
         return { moved: true, filename, entityId: targetEntityId, path: targetPath };
       }
       if (targetEntityId === null) {
@@ -372,10 +414,6 @@ export async function createCatalog(outputDir) {
       if (old.entityId === targetEntityId && fromStem === toStem) {
         await this.assign(filename, targetEntityId, targetPath);
         return { moved: true, filename, entityId: targetEntityId, path: targetPath };
-      }
-      const relTarget = this.relative(old.entityId, targetEntityId, toStem);
-      if (relTarget !== null && inside(relTarget, fromStem)) {
-        throw new ApiError(409, 'Cannot move a page into its own child diagram');
       }
       if (directories.get(targetEntityId).has(toStem) ||
           [...entities.values()].some(entry => entry.parent?.entityId === targetEntityId && combine(entry.parent.path, entry.name) === toStem)) {
@@ -416,16 +454,23 @@ export async function createCatalog(outputDir) {
           }
         }
       }
+      const oldDir = old.path.includes('/') ? old.path.slice(0, old.path.lastIndexOf('/')) : '';
+      pruneEmptyPairedDirs(nextEntities, nextPages, nextDirectories, old.entityId, oldDir);
       check(nextEntities, nextPages, nextDirectories);
       await persist(nextEntities, nextPages, nextDirectories);
       return { moved: true, filename, entityId: targetEntityId, path: targetPath };
     },
     async forgetPage(filename) {
       pageFilename(filename);
-      const next = new Map(pages);
+      const old = pages.get(filename);
+      const next = new Map(pages), nextDirectories = copyDirectories();
       next.delete(filename);
-      // Removing a diagram never removes its containing folders or scope anchor.
-      await persist(entities, next, directories);
+      // Removing a diagram never removes ordinary containing folders or scope anchors,
+      // only an empty Wiki-paired container directory whose sibling page still exists.
+      if (old?.entityId !== null && old?.path?.includes('/')) {
+        pruneEmptyPairedDirs(entities, next, nextDirectories, old.entityId, old.path.slice(0, old.path.lastIndexOf('/')));
+      }
+      await persist(entities, next, nextDirectories);
     },
     async createFolder(id, path) {
       const requestedPath = path;
@@ -448,10 +493,22 @@ export async function createCatalog(outputDir) {
       if (name !== undefined && (typeof name !== 'string' || name.includes('/'))) throw new ApiError(400, 'Name must be a single path segment');
       let target = destination.entityId === null ? { entityId: null, path: '' } : this.resolve(destination.entityId, destination.path);
       if (destination.entityId === null && destination.path !== '') throw new ApiError(400, 'Root has no relative path');
-      if (!createParents && target.entityId !== null && target.path && !directories.get(target.entityId).has(target.path)) throw new ApiError(404, 'Destination folder not found');
+      const targetIsWikiPage = target.entityId !== null && Boolean(target.path) &&
+        !directories.get(target.entityId).has(target.path) &&
+        [...pages.values()].some(entry => entry.entityId === target.entityId && pageStem(entry.path) === target.path);
+      if (!createParents && target.entityId !== null && target.path && !directories.get(target.entityId).has(target.path) && !targetIsWikiPage) {
+        throw new ApiError(404, 'Destination folder not found');
+      }
       if (source.kind === 'page') {
         pageFilename(source.filename);
         const old = this.location(source.filename);
+        if (old.entityId !== null && target.entityId !== null) {
+          const fromStem = pageStem(old.path);
+          const relTarget = this.relative(old.entityId, target.entityId, target.path);
+          if (relTarget !== null && inside(relTarget, fromStem)) {
+            throw new ApiError(409, 'Cannot move a page into itself or its descendants');
+          }
+        }
         name ??= old.path.split('/').at(-1);
         const path = logicalPath(combine(target.path, name), true);
         return this.movePage(source.filename, target.entityId, path, scope);
@@ -474,7 +531,7 @@ export async function createCatalog(outputDir) {
         return { moved: false, entityId: anchor?.id ?? from.entityId, path: anchor ? '' : from.path };
       }
       const nextEntities = new Map(entities), nextPages = new Map(pages), nextDirectories = copyDirectories();
-      if (createParents && target.entityId !== null && target.path) {
+      if ((createParents || targetIsWikiPage) && target.entityId !== null && target.path) {
         nextDirectories.get(target.entityId).add(target.path);
         addParents(nextDirectories, target.entityId, target.path);
       }
@@ -501,6 +558,9 @@ export async function createCatalog(outputDir) {
         for (const entry of entities.values()) if (entry.parent?.entityId === from.entityId && inside(entry.parent.path, from.path)) {
           nextEntities.set(entry.id, { ...entry, parent: { entityId: target.entityId, path: replace(entry.parent.path) }, updatedAt: new Date().toISOString() });
         }
+      }
+      if (oldParent.entityId !== null && oldParent.path) {
+        pruneEmptyPairedDirs(nextEntities, nextPages, nextDirectories, oldParent.entityId, oldParent.path);
       }
       check(nextEntities, nextPages, nextDirectories);
       await persist(nextEntities, nextPages, nextDirectories);

@@ -201,8 +201,18 @@ try {
     assert.equal(Buffer.compare(png, darkPng) !== 0, true, 'Dark thumbnail must remain distinct from Light thumbnail after restart');
     await api(`/api/pages/${encodeURIComponent(saved.deletedFilename)}/thumb`, { status: 404 });
     await api(`/api/pages/${encodeURIComponent(saved.deletedFilename)}/thumb?theme=dark`, { status: 404 });
+    // Verify dragged leaf-page Wiki children persisted across restart with no ghost workflow/ folder!
+    const movedStep1 = tree.pages.find(p => p.filename === saved.step1Filename);
+    const movedStep2 = tree.pages.find(p => p.filename === saved.step2Filename);
+    const workflowAfter = tree.pages.find(p => p.filename === saved.workflowFilename);
+    assert.equal(movedStep1?.entityId, archId);
+    assert.equal(movedStep1?.path, 'dgl-entity/step-1.html', 'Dragged child 1 must persist under leaf target across restart');
+    assert.equal(movedStep2?.entityId, archId);
+    assert.equal(movedStep2?.path, 'dgl-entity/step-2.html', 'Dragged child 2 must persist under leaf target across restart');
+    assert.equal(workflowAfter?.path, 'dgl-workflow.html', 'Emptied former Wiki parent remains cleanly as leaf page');
+    assert.ok(!tree.folders.some(f => f.entityId === archId && f.path === 'dgl-workflow'), 'Emptied paired folder must stay pruned after restart');
     await rm(checkpoint);
-    console.log('PASS wiki drill-down persistence: summary, light/dark thumbnails, and deletion cleanup survived restart');
+    console.log('PASS wiki drill-down persistence: summary, light/dark thumbnails, leaf-page drag nesting, and deletion cleanup survived restart');
   } else {
     await api('/api/entities', { method: 'POST', body: { id: archId, name: 'Architecture' }, status: 201 });
     await api('/api/entities', { method: 'POST', body: { id: otherId, name: 'Other' }, status: 201 });
@@ -402,10 +412,92 @@ try {
     assert.equal((await api(movedGw.thumbUrl)).subarray(0, 4).toString('hex'), '89504e47');
     assert.equal((await api(`${movedGw.thumbUrl}&theme=dark`)).subarray(0, 4).toString('hex'), '89504e47');
 
+    // Drag & drop child pages from Wiki parent (dgl-workflow) onto a leaf page (dgl-entity) with 0 existing children!
+    const wf = await api(fileRoute(archId, 'dgl-workflow.html'), { method: 'PUT', raw: ordersHtml.replaceAll('Order Engine', 'DGL Workflow'), status: 201 });
+    const step1 = await api(fileRoute(archId, 'dgl-workflow/step-1.html'), { method: 'PUT', raw: bucketHtml.replaceAll('Token Bucket', 'Step 1'), status: 201 });
+    const step2 = await api(fileRoute(archId, 'dgl-workflow/step-2.html'), { method: 'PUT', raw: bucketHtml.replaceAll('Token Bucket', 'Step 2'), status: 201 });
+    const entityLeaf = await api(fileRoute(archId, 'dgl-entity.html'), { method: 'PUT', raw: ordersHtml.replaceAll('Order Engine', 'DGL Entity'), status: 201 });
+    await page.evaluate(() => loadPages(true));
+    await settled();
+
+    const rowOf = item => page.locator(`.report[data-filename="${item.page.filename}"]`);
+    async function dragToTarget(source, target) {
+      await source.scrollIntoViewIfNeeded();
+      const from = await source.boundingBox();
+      await page.mouse.move(from.x + 30, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 40, from.y + from.height / 2, { steps: 5 });
+      await target.scrollIntoViewIfNeeded();
+      const to = await target.boundingBox();
+      await page.mouse.move(to.x + 30, to.y + to.height / 2, { steps: 14 });
+      await page.mouse.move(to.x + 31, to.y + to.height / 2);
+    }
+
+    // Verify leaf page dgl-entity exposes uniform drop attributes before having any children.
+    assert.equal(await rowOf(entityLeaf).getAttribute('data-drop-entity-id'), archId);
+    assert.equal(await rowOf(entityLeaf).getAttribute('data-drop-path'), 'dgl-entity');
+    assert.equal(await rowOf(entityLeaf).getAttribute('data-drop-page-filename'), entityLeaf.page.filename);
+
+    // Move dialog suggests nesting under leaf page dgl-entity too!
+    await rowOf(step1).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Move to…', exact: true }).click();
+    const suggestions = await page.locator('#edit-path-suggestions option').evaluateAll(opts => opts.map(o => o.value));
+    assert.ok(suggestions.includes('dgl-entity/step-1'), `Expected Move dialog suggestions to include dgl-entity/step-1, got: ${JSON.stringify(suggestions)}`);
+    await page.locator('[data-close="edit-dialog"]').click();
+
+    // Reject dropping a page onto itself, onto its own current parent, and onto its own descendant (zero mutation).
+    const beforeInvalidDrops = await readFile(join(dir, '.entities.json'), 'utf8');
+    for (const [src, dst, label] of [
+      [rowOf(entityLeaf), rowOf(entityLeaf), 'leaf onto self'],
+      [rowOf(step1), rowOf(wf), 'child onto current Wiki parent'],
+      [rowOf(wf), rowOf(step1), 'Wiki parent onto own child'],
+    ]) {
+      await dragToTarget(src, dst);
+      assert.equal(await dst.evaluate(el => el.classList.contains('drop-invalid')), true, `Must mark drop-invalid for ${label}`);
+      await page.mouse.up();
+      await page.waitForFunction(() => !dragging && !pageRequest);
+    }
+    assert.equal(await readFile(join(dir, '.entities.json'), 'utf8'), beforeInvalidDrops, 'Rejected page drops must not mutate catalog');
+
+    // Drag step-1 and step-2 from dgl-workflow onto leaf page dgl-entity!
+    for (const child of [step1, step2]) {
+      await dragToTarget(rowOf(child), rowOf(entityLeaf));
+      assert.equal(await rowOf(entityLeaf).evaluate(el => el.classList.contains('drop-target')), true, 'Leaf page must highlight as drop-target');
+      const moveResp = page.waitForResponse(r => new URL(r.url()).pathname === '/api/moves' && r.request().method() === 'POST');
+      await page.mouse.up();
+      assert.equal((await moveResp).status(), 200);
+      await page.waitForFunction(() => !movePending && !pageRequest && document.documentElement.dataset.sync === 'ready');
+    }
+
+    // Verify dgl-entity automatically became an expanded .wiki-branch with count 2 containing both children!
+    const entityBranch = page.locator(`.wiki-branch[data-entity-id="${archId}"][data-path="dgl-entity"]`);
+    assert.equal(await entityBranch.count(), 1, 'Leaf page dgl-entity must become a .wiki-branch automatically');
+    assert.equal(await entityBranch.getAttribute('data-open'), 'true', 'Target page branch must auto-expand on drop');
+    assert.equal(await entityBranch.locator('> .wiki-parent-row > .report .wiki-count').innerText(), '2');
+    assert.equal(await entityBranch.locator(`.report[data-filename="${step1.page.filename}"]`).count(), 1);
+    assert.equal(await entityBranch.locator(`.report[data-filename="${step2.page.filename}"]`).count(), 1);
+
+    // Verify dgl-workflow cleanly reverted to a normal leaf page (no .wiki-branch, no stray empty .folder, still droppable!).
+    assert.equal(await page.locator(`.wiki-branch[data-entity-id="${archId}"][data-path="dgl-workflow"]`).count(), 0, 'Emptied workflow must not keep an empty .wiki-branch');
+    assert.equal(await page.locator(`.folder[data-entity-id="${archId}"][data-path="dgl-workflow"]`).count(), 0, 'Emptied workflow must not leak a stray empty folder');
+    assert.equal(await rowOf(wf).count(), 1, 'dgl-workflow must still render cleanly as a leaf page');
+    assert.equal(await rowOf(wf).getAttribute('data-drop-path'), 'dgl-workflow', 'Emptied workflow remains droppable like every other page');
+
+    const treeAfterLeafDrag = await api('/api/tree');
+    assert.equal(treeAfterLeafDrag.pages.find(p => p.filename === step1.page.filename)?.path, 'dgl-entity/step-1.html');
+    assert.equal(treeAfterLeafDrag.pages.find(p => p.filename === step2.page.filename)?.path, 'dgl-entity/step-2.html');
+    assert.ok(!treeAfterLeafDrag.folders.some(f => f.entityId === archId && f.path === 'dgl-workflow'), 'Emptied paired dir must be pruned in catalog');
+
     assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join('; ')}`);
-    await writeFile(checkpoint, JSON.stringify({ gatewayFilename: gw.page.filename, deletedFilename: sagaPage.filename }), { mode: 0o600 });
+    await writeFile(checkpoint, JSON.stringify({
+      gatewayFilename: gw.page.filename,
+      deletedFilename: sagaPage.filename,
+      step1Filename: step1.page.filename,
+      step2Filename: step2.page.filename,
+      workflowFilename: wf.page.filename,
+    }), { mode: 0o600 });
     await context.close();
-    console.log('PASS wiki drill-down: page-as-parent tree, New child page, summaries, Light/Dark PNG thumbnails, hover popover, SVG & chip drill-down, breadcrumb, Esc up, atomic Wiki parent move/rename, and delete cleanup');
+    console.log('PASS wiki drill-down: page-as-parent tree, leaf-page drag nesting, New child page, summaries, Light/Dark PNG thumbnails, hover popover, SVG & chip drill-down, breadcrumb, Esc up, atomic Wiki parent move/rename, and delete cleanup');
   }
 } catch (error) {
   console.error(String(error.stack ?? error).replaceAll(token, '[redacted]'));

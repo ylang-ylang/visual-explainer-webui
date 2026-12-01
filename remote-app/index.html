@@ -2394,7 +2394,8 @@
       </div>
       <div id="edit-path-field">
         <label id="edit-path-label" for="edit-path">Path</label>
-        <input id="edit-path" autocomplete="off" spellcheck="false" required>
+        <input id="edit-path" list="edit-path-suggestions" autocomplete="off" spellcheck="false" required>
+        <datalist id="edit-path-suggestions"></datalist>
       </div>
       <div id="edit-entity-field" hidden>
         <label for="edit-entity">Destination folder</label>
@@ -3327,9 +3328,10 @@
         button.dataset.dragKind = 'page';
         button.dataset.focusKey = 'page:' + page.filename;
         button.dataset.contextKind = 'page';
-        if (wikiFolder) {
-          button.dataset.dropEntityId = wikiFolder.entityId;
-          button.dataset.dropPath = wikiFolder.path;
+        if (page.entityId) {
+          button.dataset.dropEntityId = wikiFolder ? wikiFolder.entityId : page.entityId;
+          button.dataset.dropPath = wikiFolder ? wikiFolder.path : stripHtmlExt(pagePath(page));
+          button.dataset.dropPageFilename = page.filename;
         }
         button.setAttribute('aria-keyshortcuts', 'Shift+F10');
         button.title = pageTitle(page) + '\n' + displayPagePath(page);
@@ -3398,8 +3400,10 @@
           const stem = stripHtmlExt(pagePath(page).split('/').pop());
           const match = node.folders.get(stem);
           if (match && match.path && match.entityId === page.entityId && !pairedKeys.has(stem)) {
-            pairedFolders.set(page.filename, match);
             pairedKeys.add(stem);
+            if (countFolderPages(match) > 0 || match.folders.size > 0) {
+              pairedFolders.set(page.filename, match);
+            }
           }
         }
         for (const [folderKey, child] of [...node.folders.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, 'en'))) {
@@ -3889,24 +3893,37 @@
       if (!page?.entityId) return false;
       const stem = stripHtmlExt(pagePath(page));
       return pages.some(item => item.entityId === page.entityId && item.filename !== page.filename && pagePath(item).startsWith(stem + '/'))
-        || treeFolders.some(folder => folder.entityId === page.entityId && (folder.path === stem || folder.path.startsWith(stem + '/')))
+        || treeFolders.some(folder => folder.entityId === page.entityId && folder.path.startsWith(stem + '/'))
         || entityCatalog.entities.some(entry => entry.parent?.entityId === page.entityId && (entry.parent.path === stem || entry.parent.path.startsWith(stem + '/')));
     }
-    function invalidDestination(source, target) {
+    function invalidDestination(source, target, targetEl = null) {
       if (source.kind === 'page') {
         const page = pages.find(item => item.filename === source.filename);
-        if (!pageHasWikiChildren(page)) return '';
-        if (!target.entityId) return 'Move a page with child diagrams into a folder, not Root';
-        const stem = stripHtmlExt(pagePath(page));
-        let id = target.entityId, path = target.path;
-        while (id) {
-          if (id === page.entityId && (path === stem || path.startsWith(stem + '/'))) {
-            return 'Cannot move a page into its own child diagram';
+        if (!page) return '';
+        const dropPageFilename = targetEl?.dataset?.dropPageFilename || '';
+        if (dropPageFilename && dropPageFilename === source.filename) {
+          return 'Cannot drop a page onto itself';
+        }
+        const curPath = pagePath(page);
+        const curDir = page.entityId && curPath.includes('/') ? curPath.slice(0, curPath.lastIndexOf('/')) : '';
+        if (target.entityId && page.entityId === target.entityId && curDir === target.path) {
+          return dropPageFilename ? 'Already inside this page' : 'Already in this folder';
+        }
+        if (page.entityId && target.entityId) {
+          const stem = stripHtmlExt(curPath);
+          let id = target.entityId, path = target.path;
+          while (id) {
+            if (id === page.entityId && (path === stem || path.startsWith(stem + '/'))) {
+              return 'Cannot move a page into itself or its descendants';
+            }
+            const parent = entityCatalog.entities.find(entry => entry.id === id);
+            if (!parent?.parent) break;
+            path = [parent.parent.path, parent.name, path].filter(Boolean).join('/');
+            id = parent.parent.entityId;
           }
-          const parent = entityCatalog.entities.find(entry => entry.id === id);
-          if (!parent?.parent) break;
-          path = [parent.parent.path, parent.name, path].filter(Boolean).join('/');
-          id = parent.parent.entityId;
+        }
+        if (!target.entityId && pageHasWikiChildren(page)) {
+          return 'Move a page with child diagrams into a folder, not Root';
         }
         return '';
       }
@@ -3936,7 +3953,7 @@
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', row.title);
       row.classList.add('drag-source');
-      dragMessage('Drop on a folder or Root');
+      dragMessage('Drop on a page, folder, or Root');
     });
     function updateDropTarget(event) {
       if (!dragging || !canEdit()) return;
@@ -3946,19 +3963,33 @@
         dropTarget = target;
         if (target?.tagName === 'SUMMARY' && !target.parentElement.open) {
           expandTimer = setTimeout(() => { if (dragging && dropTarget === target) target.parentElement.open = true; }, 650);
+        } else if (target?.classList.contains('wiki-parent-report')) {
+          const branch = target.closest('.wiki-branch');
+          if (branch && branch.dataset.open !== 'true') {
+            expandTimer = setTimeout(() => {
+              if (dragging && dropTarget === target && branch.dataset.open !== 'true') {
+                branch.dataset.open = 'true';
+                branch.querySelector(':scope > .wiki-parent-row > .wiki-chevron')?.setAttribute('aria-expanded', 'true');
+                const kids = branch.querySelector(':scope > .wiki-children');
+                if (kids) kids.hidden = false;
+                folderExpansion.set(branch.dataset.entityId + ':' + branch.dataset.path, true);
+              }
+            }, 650);
+          }
         }
       }
       if (!target) {
         event.dataTransfer.dropEffect = 'none';
-        dragMessage('Drop on a folder or Root');
+        dragMessage('Drop on a page, folder, or Root');
         return;
       }
       const destination = dropDestination(target);
-      const invalid = invalidDestination(dragging, destination);
+      const invalid = invalidDestination(dragging, destination, target);
       target.classList.toggle('drop-invalid', Boolean(invalid));
       target.classList.toggle('drop-target', !invalid);
       event.dataTransfer.dropEffect = invalid ? 'none' : 'move';
-      dragMessage(invalid || 'Move to ' + (folderLabel(destination.entityId, destination.path) || 'Root'), Boolean(invalid));
+      const label = folderLabel(destination.entityId, destination.path) || 'Root';
+      dragMessage(invalid || (target.dataset.dropPageFilename ? 'Move under ' + label : 'Move to ' + label), Boolean(invalid));
       if (!invalid) event.preventDefault();
     }
     for (const event of ['dragenter', 'dragover']) $('library').addEventListener(event, updateDropTarget);
@@ -3969,7 +4000,7 @@
       const target = event.target.closest('[data-drop-entity-id]');
       const source = dragging;
       const destination = target && dropDestination(target);
-      if (!destination || invalidDestination(source, destination)) return;
+      if (!destination || invalidDestination(source, destination, target)) return;
       movePending = true;
       endDrag();
       dragMessage('Moving…');
@@ -3978,7 +4009,10 @@
           const { move } = await apiRequest('/api/moves', { method: 'POST', body: { source, destination } });
           if (move.moved) {
             $('search').value = '';
-            if (destination.entityId) expandPath(destination.entityId, destination.path);
+            if (destination.entityId) {
+              expandPath(destination.entityId, destination.path);
+              if (destination.path) folderExpansion.set(destination.entityId + ':' + destination.path, true);
+            }
             if (source.kind === 'folder') chooseFolder(move.entityId, move.path);
             else chooseFolder(destination.entityId, destination.path);
             notify('Moved to ' + (folderLabel(destination.entityId, destination.path) || 'Root'));
@@ -4363,14 +4397,56 @@
         : 'Use / for nested folders. Root accepts a single name.';
       $('edit-error').textContent = '';
       $('edit-submit').textContent = mode === 'new-folder' ? 'Create' : rename ? 'Rename' : 'Move';
+      $('edit-path-suggestions')?.replaceChildren();
       if (mode === 'page' && !rename) updateMoveDestination();
       $('edit-dialog').showModal();
       (nameOnly ? $('edit-name') : $('edit-path')).focus();
     }
     function updateMoveDestination() {
+      const list = $('edit-path-suggestions');
+      list?.replaceChildren();
       if (editContext?.mode !== 'page' || editContext.operation === 'rename') return;
       $('edit-path').readOnly = false;
-      $('edit-hint').textContent = $('edit-entity').value ? 'Use / for nested folders.' : 'Root accepts a single filename. Share link stays unchanged.';
+      const targetEntityId = $('edit-entity').value || null;
+      $('edit-hint').textContent = targetEntityId
+        ? 'Use / to nest inside a folder or under another page.'
+        : 'Root accepts a single filename. Share link stays unchanged.';
+      if (!targetEntityId || !list) return;
+      const sourcePage = editContext.page;
+      const sourcePath = sourcePage ? pagePath(sourcePage) : '';
+      const sourceLeaf = stripHtmlExt(sourcePath.split('/').pop());
+      const sourceStem = sourcePage?.entityId ? stripHtmlExt(sourcePath) : '';
+      const isDescendant = (entityId, candidatePath) => {
+        if (!sourcePage?.entityId || !entityId) return false;
+        let id = entityId, p = candidatePath;
+        while (id) {
+          if (id === sourcePage.entityId && (p === sourceStem || p.startsWith(sourceStem + '/'))) return true;
+          const parent = entityCatalog.entities.find(entry => entry.id === id);
+          if (!parent?.parent) break;
+          p = [parent.parent.path, parent.name, p].filter(Boolean).join('/');
+          id = parent.parent.entityId;
+        }
+        return false;
+      };
+      const prefixes = new Set(['']);
+      for (const folder of treeFolders) {
+        if (folder.entityId === targetEntityId && !isDescendant(targetEntityId, folder.path)) {
+          prefixes.add(folder.path);
+        }
+      }
+      for (const candidate of pages) {
+        if (candidate.entityId !== targetEntityId || candidate.filename === sourcePage?.filename) continue;
+        const stem = stripHtmlExt(pagePath(candidate));
+        if (!isDescendant(targetEntityId, stem)) prefixes.add(stem);
+      }
+      const suggestions = [...prefixes]
+        .sort((a, b) => a.localeCompare(b, 'en'))
+        .map(prefix => prefix ? `${prefix}/${sourceLeaf}` : sourceLeaf);
+      list.replaceChildren(...suggestions.map(value => {
+        const option = document.createElement('option');
+        option.value = value;
+        return option;
+      }));
     }
     $('edit-entity').addEventListener('change', updateMoveDestination);
     $('edit-form').addEventListener('submit', async event => {
@@ -4429,6 +4505,11 @@
           await apiRequest('/api/pages/' + encodeURIComponent(context.page.filename), {
             method: 'PATCH', body: { entityId, path },
           });
+          if (entityId) {
+            const destDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+            expandPath(entityId, destDir);
+            if (destDir) folderExpansion.set(entityId + ':' + destDir, true);
+          }
           pendingFilename = context.page.filename;
         }
         $('edit-dialog').close();

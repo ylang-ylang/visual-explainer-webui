@@ -184,3 +184,74 @@ test('moving or renaming a Wiki parent page atomically carries its child subtree
     assert.deepEqual(c.location('tb.html'), { entityId: 'other', path: 'migrated/platform/api-gateway/token-bucket.html' });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('moving pages and folders under ANY folder-scoped leaf page creates Wiki hierarchy atomically and prunes emptied paired dirs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 've-catalog-leaf-drop-'));
+  try {
+    let c = await createCatalog(dir);
+    for (const id of ['dgl', 'other']) await c.create(id, id.toUpperCase());
+    await c.assign('workflow.html', 'dgl', 'workflow.html');
+    await c.assign('p1.html', 'dgl', 'workflow/page1.html');
+    await c.assign('p2.html', 'dgl', 'workflow/page2.html');
+    await c.assign('entity.html', 'dgl', 'entity.html');
+    await c.assign('cross.html', 'other', 'cross.html');
+    await c.assign('host.html', 'other', 'host.html');
+    await c.createFolder('dgl', 'notes');
+    await c.assign('note.html', 'dgl', 'notes/item.html');
+
+    async function unchanged(action, status = 409) {
+      const before = await readFile(join(dir, '.entities.json'), 'utf8');
+      await assert.rejects(action, error => error.status === status);
+      assert.equal(await readFile(join(dir, '.entities.json'), 'utf8'), before);
+    }
+
+    // Reject self/descendant cycles on both leaf and parent pages with 409, nonexistent non-page with 404, Root non-empty path with 400.
+    await unchanged(() => c.move({ kind: 'page', filename: 'entity.html' }, { entityId: 'dgl', path: 'entity' }), 409);
+    await unchanged(() => c.move({ kind: 'page', filename: 'workflow.html' }, { entityId: 'dgl', path: 'workflow' }), 409);
+    await unchanged(() => c.move({ kind: 'page', filename: 'workflow.html' }, { entityId: 'dgl', path: 'workflow/page1' }), 409);
+    await unchanged(() => c.move({ kind: 'page', filename: 'p1.html' }, { entityId: 'dgl', path: 'does-not-exist' }), 404);
+    await unchanged(() => c.move({ kind: 'page', filename: 'p1.html' }, { entityId: null, path: 'entity' }), 400);
+    await unchanged(() => c.move({ kind: 'folder', entityId: 'dgl', path: 'notes' }, { entityId: 'dgl', path: 'notes/item' }), 409);
+
+    // Move both children from workflow/* under leaf page entity.html (entity/ does not exist yet!).
+    const m1 = await c.move({ kind: 'page', filename: 'p1.html' }, { entityId: 'dgl', path: 'entity' });
+    assert.equal(m1.moved, true);
+    assert.deepEqual(c.location('p1.html'), { entityId: 'dgl', path: 'entity/page1.html' });
+    assert.ok(c.folders('dgl').some(f => f.path === 'workflow'), 'workflow still has page2');
+
+    const m2 = await c.move({ kind: 'page', filename: 'p2.html' }, { entityId: 'dgl', path: 'entity' });
+    assert.equal(m2.moved, true);
+    assert.deepEqual(c.location('p2.html'), { entityId: 'dgl', path: 'entity/page2.html' });
+    assert.ok(!c.folders('dgl').some(f => f.path === 'workflow'), 'Emptied paired workflow/ dir is pruned cleanly');
+
+    // workflow.html is now a true leaf page: can move to Root or under another leaf page without ghost dirs!
+    await c.move({ kind: 'page', filename: 'workflow.html' }, { entityId: null, path: '' });
+    assert.deepEqual(c.location('workflow.html'), { entityId: null, path: 'workflow.html' });
+    await c.move({ kind: 'page', filename: 'workflow.html' }, { entityId: 'dgl', path: 'entity' });
+    assert.deepEqual(c.location('workflow.html'), { entityId: 'dgl', path: 'entity/workflow.html' });
+
+    // Cross-entity move: move page from other -> under leaf page in dgl (nested L2 under entity/page1).
+    await c.move({ kind: 'page', filename: 'cross.html' }, { entityId: 'dgl', path: 'entity/page1' });
+    assert.deepEqual(c.location('cross.html'), { entityId: 'dgl', path: 'entity/page1/cross.html' });
+
+    // Move a Wiki parent page (entity.html with children + grandchildren) under another leaf page host.html across entities!
+    await c.move({ kind: 'page', filename: 'entity.html' }, { entityId: 'other', path: 'host' });
+    assert.deepEqual(c.location('entity.html'), { entityId: 'other', path: 'host/entity.html' });
+    assert.deepEqual(c.location('p1.html'), { entityId: 'other', path: 'host/entity/page1.html' });
+    assert.deepEqual(c.location('cross.html'), { entityId: 'other', path: 'host/entity/page1/cross.html' });
+    assert.deepEqual(c.location('p2.html'), { entityId: 'other', path: 'host/entity/page2.html' });
+    assert.deepEqual(c.location('workflow.html'), { entityId: 'other', path: 'host/entity/workflow.html' });
+    assert.ok(!c.folders('dgl').some(f => f.path === 'entity' || f.path.startsWith('entity/')));
+
+    // Move an ordinary folder under a leaf page (creates leaf's paired dir atomically).
+    await c.move({ kind: 'folder', entityId: 'dgl', path: 'notes' }, { entityId: 'other', path: 'host/entity/page2' });
+    assert.deepEqual(c.location('note.html'), { entityId: 'other', path: 'host/entity/page2/notes/item.html' });
+    assert.ok(c.folders('other').some(f => f.path === 'host/entity/page2/notes'));
+
+    // Reload from disk verifies persistence.
+    c = await createCatalog(dir);
+    assert.deepEqual(c.location('entity.html'), { entityId: 'other', path: 'host/entity.html' });
+    assert.deepEqual(c.location('cross.html'), { entityId: 'other', path: 'host/entity/page1/cross.html' });
+    assert.deepEqual(c.location('note.html'), { entityId: 'other', path: 'host/entity/page2/notes/item.html' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

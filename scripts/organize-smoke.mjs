@@ -207,14 +207,31 @@ try {
       await page.waitForFunction(() => !dragging && !pageRequest);
       assert.equal(moves.length, count, 'Self/descendant target must not submit a move');
     });
+    // Root (unassigned) page rows remain non-droppable, and dropping a page onto itself is rejected.
     await unchanged(async () => {
       const count = moves.length;
-      await pointerStart(report(diagram), report(own));
+      await pointerStart(report(own), report(diagram));
       assert.equal(await page.locator('.drop-target').count(), 0);
       await page.mouse.up();
       await page.waitForFunction(() => !dragging && !pageRequest);
-      assert.equal(moves.length, count, 'Dropping on a file row must not claim or persist a reorder');
+      assert.equal(moves.length, count, 'Dropping on a Root page row must remain a no-op');
     });
+    await unchanged(async () => {
+      const count = moves.length;
+      await pointerStart(report(own), report(own));
+      assert.equal(await report(own).evaluate(element => element.classList.contains('drop-invalid')), true);
+      await page.mouse.up();
+      await page.waitForFunction(() => !dragging && !pageRequest);
+      assert.equal(moves.length, count, 'Dropping a page onto itself must not submit a move');
+    });
+    // Dropping a page onto any folder-scoped leaf page nests it as a Wiki child; moving it back restores leaf cleanly.
+    await pointerMove(report(diagram), report(own));
+    assert.equal((await api('/api/tree')).pages.find(value => value.filename === diagram.filename).path, 'own/diagram.html');
+    assert.equal(await page.locator(`.wiki-branch[data-entity-id="${a}"][data-path="own"]`).count(), 1);
+    await pointerMove(report(diagram), page.locator('#folder-root'));
+    assert.equal((await api('/api/tree')).pages.find(value => value.filename === diagram.filename).entityId, null);
+    assert.equal(await page.locator(`.wiki-branch[data-entity-id="${a}"][data-path="own"]`).count(), 0);
+    assert.equal(await page.locator(`.folder[data-entity-id="${a}"][data-path="own"]`).count(), 0);
     await unchanged(async () => {
       const count = moves.length;
       await pointerStart(report(diagram), folder(a, 'src/nested'));
