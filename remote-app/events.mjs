@@ -242,10 +242,11 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       }
       if (!matchesEvent(sub, event)) continue;
 
+      const outEvent = sub.transformEvent ? sub.transformEvent(event) : event;
       if (sub.once) {
         cleanup(sub);
         try {
-          sendJsonEvent(sub.res, event);
+          sendJsonEvent(sub.res, outEvent);
           deliveredConnections += 1;
           deliveredIps.add(sub.ip);
         } catch {
@@ -253,7 +254,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
         }
       } else {
         try {
-          sub.res.write(frame);
+          sub.res.write(sub.transformEvent ? formatSseEvent(outEvent) : frame);
           deliveredConnections += 1;
           deliveredIps.add(sub.ip);
         } catch {
@@ -279,6 +280,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       inScope = null,
       tokenId = null,
       expiresAt = null,
+      transformEvent = null,
     } = options;
 
     const isOnce = Boolean(once);
@@ -290,6 +292,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       : req?.headers?.['last-event-id'];
     const afterId = parseAfter(rawAfter);
     const scopeFn = typeof inScope === 'function' ? inScope : null;
+    const transformFn = typeof transformEvent === 'function' ? transformEvent : null;
     const subEntityId = entityId ?? null;
     const subFilename = filename || null;
     const subPath = typeof path === 'string' ? path : '';
@@ -328,8 +331,9 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       : [];
 
     if (isOnce && replay.length > 0) {
-      if (!res.writableEnded && !res.destroyed) sendJsonEvent(res, replay[0]);
-      return { id: null, replayed: true, event: replay[0] };
+      const outEvent = transformFn ? transformFn(replay[0]) : replay[0];
+      if (!res.writableEnded && !res.destroyed) sendJsonEvent(res, outEvent);
+      return { id: null, replayed: true, event: outEvent };
     }
 
     if (res.writableEnded || res.destroyed) {
@@ -350,6 +354,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       ip: resolvedIp,
       connectedAt: new Date().toISOString(),
       inScope: scopeFn,
+      transformEvent: transformFn,
       tokenId: subTokenId,
       expiresAt: expiresAtMs === null ? null : new Date(expiresAtMs).toISOString(),
       res,
@@ -387,7 +392,7 @@ export function createEventHub({ maxHistory = 200, heartbeatMs = 25000, initialE
       res.flushHeaders?.();
       res.write(': connected\n\n');
       for (const ev of replay) {
-        res.write(formatSseEvent(ev));
+        res.write(formatSseEvent(transformFn ? transformFn(ev) : ev));
       }
     } catch {
       return { id: null, replayed: false, event: null };

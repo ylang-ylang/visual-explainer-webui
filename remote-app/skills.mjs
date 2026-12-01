@@ -878,6 +878,65 @@ export async function createSkills(outputDir, {
     return latest ? { ...latest, files: [...latest.files] } : null;
   }
 
+  function skillsRevision() {
+    const latest = activeHistoryCache.at(-1);
+    if (!latest) return 'v0-00000000';
+    return `${latest.label}-${latest.revision.slice(0, 8)}`;
+  }
+
+  async function changesSince(sinceRaw) {
+    if (typeof sinceRaw !== 'string' || !sinceRaw.trim()) {
+      throw new ApiError(400, 'since query parameter is required');
+    }
+    const since = sinceRaw.trim();
+    const revMatch = /^v\d+-([0-9a-f]{7,40})$/i.exec(since);
+    const shaCandidate = revMatch
+      ? revMatch[1].toLowerCase()
+      : (/^[0-9a-f]{7,40}$/i.test(since) ? since.toLowerCase() : null);
+    if (!shaCandidate) {
+      throw new ApiError(400, 'Invalid since revision (expected e.g. v2-95b4b312 or commit hash prefix)');
+    }
+    const currentRev = skillsRevision();
+    const headSha = activeHistoryCache.at(-1)?.revision || await revParse('refs/heads/active');
+    if (!headSha) {
+      return { upToDate: false, skillsRev: currentRev, since, resetRequired: true, changedDocs: [], diff: '' };
+    }
+    const baseSha = await revParse(`${shaCandidate}^{commit}`);
+    if (!baseSha) {
+      return { upToDate: false, skillsRev: currentRev, since, resetRequired: true, changedDocs: [], diff: '' };
+    }
+    if (baseSha === headSha) {
+      return { upToDate: true, skillsRev: currentRev, changedDocs: [], diff: '' };
+    }
+    const [namesRes, diffRes] = await Promise.all([
+      git(['diff', '--name-only', `${baseSha}..${headSha}`, '--', 'docs/']),
+      git(['diff', `${baseSha}..${headSha}`, '--', 'docs/']),
+    ]);
+    const changedDocs = namesRes.stdout
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.startsWith('docs/'))
+      .map(line => line.slice(5));
+    let diff = diffRes.stdout;
+    const maxDiffBytes = 64 * 1024;
+    let truncated = false;
+    if (Buffer.byteLength(diff, 'utf8') > maxDiffBytes) {
+      const buf = Buffer.from(diff, 'utf8');
+      let end = maxDiffBytes;
+      while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+      diff = buf.subarray(0, end).toString('utf8') + '\n... [diff truncated at 64 KiB] ...\n';
+      truncated = true;
+    }
+    return {
+      upToDate: false,
+      skillsRev: currentRev,
+      since,
+      changedDocs,
+      diff,
+      ...(truncated ? { truncated: true } : {}),
+    };
+  }
+
   function resolveHistoryEntry(versionOrRev) {
     if (versionOrRev === undefined || versionOrRev === null || versionOrRev === '') {
       throw new ApiError(400, 'Expected a version label (e.g. v1) or commit revision');
@@ -1348,6 +1407,7 @@ export async function createSkills(outputDir, {
       return {
         editEnabled: state.editEnabled,
         defaultTemplate: resolveDefaultTemplateId(),
+        skillsRev: skillsRevision(),
         upstream: {
           version: currentUpstreamMeta.upstreamVersion,
           revision: currentUpstreamMeta.upstreamRevision,
@@ -1361,6 +1421,8 @@ export async function createSkills(outputDir, {
         keysCount: state.keys.length,
       };
     },
+    skillsRevision,
+    changesSince,
     async diffDoc(docId) {
       requireManagedDoc(docId);
       const res = await git(['diff', 'refs/heads/upstream..refs/heads/active', '--', `docs/${docId}`]);

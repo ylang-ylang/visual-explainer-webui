@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-register="blueprint">
 <head>
 <title>默认模板：多页 Wiki 与组件变更 Diff（templates/default）</title>
-<meta name="description" content="拆解 templates/default.md 的多页信息架构：L0 一屏全景与组件状态着色、L1 单组件深挖与 Before→After 结构 Diff、与上游 SKILL.md 零冲突边界及 Agent 自动发现流程。">
+<meta name="description" content="拆解 templates/default.md 的多页信息架构：L0 一屏全景与四态着色、L1 单组件 Before→After Diff、data-ve-link 双向实体锚点下钻与与上游零冲突边界。">
 <link rel="stylesheet" href="kit.css" data-ve-kit>
 <style>
 .tpl-svg text { font-size: 15px; }
@@ -59,7 +59,7 @@
         <path class="ve-e is-hot" d="M126 246 V284 H430 V344"/>
         <path class="ve-e is-hot" d="M329 246 V284 H430 V344"/>
         <path class="ve-e is-hot" d="M531 246 V284 H430 V344"/>
-        <text class="ve-el r" x="444" y="299">data-ve-child="&lt;comp&gt;"</text>
+        <text class="ve-el r" x="444" y="299">data-ve-link="&lt;comp&gt;#&lt;id&gt;" 双向锚点</text>
 
         <g class="ve-n is-key">
           <rect class="sh" x="42" y="46" width="366" height="52" rx="6"/>
@@ -115,29 +115,29 @@
           <text class="sub" x="699" y="396">爆炸半径 · 边界 · 验收</text>
         </g>
 
-        <text class="ve-tag" x="430" y="446" text-anchor="middle">一页只深挖一个组件；仅当子机制确需独立图示时再建 L2：&lt;topic&gt;/&lt;comp&gt;/&lt;sub&gt;.html</text>
+        <text class="ve-tag" x="430" y="446" text-anchor="middle">实体配稳定 id / data-ref；抽象节点挂多目标 inline 芯片，子页用 ../&lt;parent&gt;#&lt;id&gt; 反向跳回</text>
       </svg>
     </div>
-    <figcaption><span class="fig-n"></span>模板与原版 Skill 上下正交：<code>templates/default.md</code> 管 L0 全景、四态着色与 L1 单组件变更 Diff（<code>data-ve-child</code> 门户由查看器运行时注入，严禁手写假 Portal CSS），上游 <code>SKILL.md</code> 管每页渲染与体检。</figcaption>
+    <figcaption><span class="fig-n"></span>模板与原版 Skill 上下正交：<code>templates/default.md</code> 管 L0 全景、四态着色、L1 单组件变更 Diff 与 <code>data-ve-link="&lt;page&gt;#&lt;id&gt;"</code> 双向实体下钻（由查看器运行时注入门户与高亮框，严禁手写假 Portal CSS），上游 <code>SKILL.md</code> 管每页渲染与体检。</figcaption>
   </figure>
 
   <section id="modes">
-    <div class="sec-head"><p class="ve-label caps">Page Contracts</p><h2>L0 按场景切换“影响地图 / 机制全景”，L1 永远只写一个组件</h2></div>
+    <div class="sec-head"><p class="ve-label caps">Page Contracts</p><h2>L0 按场景切换“影响地图 / 机制全景”，L1 永远只写一个组件并双向锚定实体</h2></div>
     <div class="cases">
       <div class="case" data-st="ok">
         <span class="chip ok">Proposal / Refactor</span>
         <h3>L0 影响地图（想法与改造）</h3>
-        <p>在一屏系统图上直接用 <b>New / Modified / Coupled / Unchanged</b> 四态（形与色双编码）标清受影响节点，凝练改造主旨、范围边界与推进顺序，并为每个改动节点挂 <code>data-ve-child="&lt;component&gt;"</code>。</p>
+        <p>在一屏系统图上直接用 <b>New / Modified / Coupled / Unchanged</b> 四态（形与色双编码）标清受影响节点，凝练改造主旨与推进顺序，并为每个关键实体配稳定 <code>id</code> 与 <code>data-ve-link="&lt;comp&gt;#&lt;id&gt;"</code>。</p>
       </div>
       <div class="case" data-st="ok">
-        <span class="chip ok">System / Concept</span>
-        <h3>L0 机制全景（现有系统）</h3>
-        <p>清晰勾勒主子系统、控制/数据流与信任/状态边界，明确核心结论与推荐阅读顺序，把需要展开内部原理的模块挂上 <code>data-ve-child</code> 门户，绝不把长段实现塞进父页。</p>
+        <span class="chip ok">Entity Deep-Link</span>
+        <h3>一抽象多落地，直接挂在实体上</h3>
+        <p>当 L0 的抽象实体映射到多个具体环境或子页（如 <code>DLC · COS</code> 与 <code>Local · MinIO</code>），直接在该实体旁挂多个行内 <code>&lt;span data-ve-link="page#id"&gt;</code> 芯片，而非在页底另起泛泛汇总框。</p>
       </div>
       <div class="case" data-st="warn">
         <span class="chip warn">L1 Component Page</span>
-        <h3>L1 组件子页与 Diff 归属</h3>
-        <p>同目录发布到 <code>&lt;parent-stem&gt;/&lt;component&gt;.html</code>。提案/改造模式下直接回答“为实现想法，本组件要改什么”：结构 Diff、接口/Schema/状态改动、风险与验收；架构模式下拆解内部机制与失败边界。</p>
+        <h3>L1 组件子页、Diff 归属与反向跳回</h3>
+        <p>同目录发布到 <code>&lt;parent-stem&gt;/&lt;component&gt;.html</code>，聚焦单一组件的结构 Diff、接口/Schema 改动与验收；具体实体用 <code>data-ve-link="../&lt;parent&gt;#&lt;id&gt;"</code> 反向链回父页抽象实体。</p>
       </div>
     </div>
   </section>

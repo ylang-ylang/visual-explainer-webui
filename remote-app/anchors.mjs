@@ -135,6 +135,15 @@ function computeUniqueSelector(doc, el) {
     if (isUniqueSelector(doc, byTagRef, el)) return byTagRef;
   }
 
+  const veLink = cleanWs(el.getAttribute?.('data-ve-link'));
+  if (veLink) {
+    const escaped = escapeCssAttrValue(veLink);
+    const byLink = `[data-ve-link="${escaped}"]`;
+    if (isUniqueSelector(doc, byLink, el)) return byLink;
+    const byTagLink = `${cssEscapeIdent(tag)}[data-ve-link="${escaped}"]`;
+    if (isUniqueSelector(doc, byTagLink, el)) return byTagLink;
+  }
+
   const child = cleanWs(el.getAttribute?.('data-ve-child'));
   if (child) {
     const escaped = escapeCssAttrValue(child);
@@ -235,7 +244,7 @@ function labelOf(el) {
 
   const collapsed = extractCleanText(el);
   if (collapsed) return trimChars(collapsed, MAX_LABEL_LEN);
-  const fallback = cleanWs(el.getAttribute?.('data-ve-child') || el.getAttribute?.('id'));
+  const fallback = cleanWs(el.getAttribute?.('data-ve-link') || el.getAttribute?.('data-ve-child') || el.getAttribute?.('id'));
   return trimChars(fallback, MAX_LABEL_LEN);
 }
 
@@ -250,7 +259,7 @@ function isPickableAnchor(el, inSvg) {
   if (!tag || tag === 'html' || tag === 'body' || tag === 'main') return false;
 
   const hasRef = Boolean(cleanWs(el.getAttribute?.('data-ref')));
-  const hasChild = Boolean(cleanWs(el.getAttribute?.('data-ve-child')));
+  const hasChild = Boolean(cleanWs(el.getAttribute?.('data-ve-child')) || cleanWs(el.getAttribute?.('data-ve-link')));
   const id = (el.getAttribute?.('id') || '').trim();
 
   if (inSvg) {
@@ -289,12 +298,13 @@ export function extractPageAnchors(renderedHtml, { limit = DEFAULT_ANCHOR_LIMIT 
       const ariaLabel = cleanWs(node.getAttribute?.('aria-label'));
       const dataLabel = cleanWs(node.getAttribute?.('data-label'));
       const ref = cleanWs(node.getAttribute?.('data-ref'));
+      const veLink = cleanWs(node.getAttribute?.('data-ve-link'));
       const child = cleanWs(node.getAttribute?.('data-ve-child'));
       const id = (node.getAttribute?.('id') || '').trim();
       const text = extractCleanText(node);
 
-      const emptyAnonymous = !text && !ariaLabel && !dataLabel && !ref && !child && !id;
-      if (!emptyAnonymous && !isPureSvgConnector(node, inSvg, text, ariaLabel, dataLabel, ref, child)) {
+      const emptyAnonymous = !text && !ariaLabel && !dataLabel && !ref && !veLink && !child && !id;
+      if (!emptyAnonymous && !isPureSvgConnector(node, inSvg, text, ariaLabel, dataLabel, ref, veLink || child)) {
         const selector = computeUniqueSelector(doc, node);
         if (selector && !seenSelectors.has(selector)) {
           seenSelectors.add(selector);
@@ -303,6 +313,7 @@ export function extractPageAnchors(renderedHtml, { limit = DEFAULT_ANCHOR_LIMIT 
             tag,
             label: labelOf(node),
             ...(ref ? { ref } : {}),
+            ...(veLink ? { link: veLink } : {}),
             ...(child ? { child } : {}),
             ...(id ? { id } : {}),
             headings: headingTrailFor(index, node),

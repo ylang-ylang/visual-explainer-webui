@@ -190,12 +190,40 @@
     .library {
       display: flex;
       flex-direction: column;
-      flex: 0 0 264px;
-      width: 264px;
+      flex: 0 0 var(--rail-w, 264px);
+      width: var(--rail-w, 264px);
       min-height: 0;
       border-right: 1px solid var(--border);
       background: var(--bg);
     }
+    .pane-resizer {
+      position: relative;
+      z-index: 12;
+      flex: 0 0 6px;
+      width: 6px;
+      margin: 0 -3px;
+      cursor: col-resize;
+      touch-action: none;
+      background: transparent;
+      outline: none;
+    }
+    .pane-resizer::after {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 50%;
+      width: 2px;
+      transform: translateX(-50%);
+      border-radius: 1px;
+      background: transparent;
+      transition: background 120ms ease;
+    }
+    .pane-resizer:hover::after,
+    .pane-resizer:focus-visible::after,
+    .pane-resizer.is-dragging::after {
+      background: var(--accent);
+    }
+    body.is-resizing { user-select: none; cursor: col-resize; }
+    body.is-resizing iframe { pointer-events: none; }
     .library-bar {
       display: flex;
       align-items: center;
@@ -662,6 +690,23 @@
       margin: 0 0 4px;
       line-height: 1.3;
     }
+    .wiki-popover-anchor {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      margin: 0 0 6px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .wiki-popover-summary {
       font-size: 12.5px;
       line-height: 1.45;
@@ -730,8 +775,8 @@
     .comments-panel {
       display: flex;
       flex-direction: column;
-      flex: 0 0 388px;
-      width: 388px;
+      flex: 0 0 var(--comments-w, 388px);
+      width: var(--comments-w, 388px);
       min-height: 0;
       border-left: 1px solid var(--border);
       background: var(--surface);
@@ -991,54 +1036,54 @@
     .comment-ver:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
     .comment-time { margin-left: auto; font-size: 11.5px; color: var(--ink-3); flex: none; white-space: nowrap; }
 
-    .comment-anchor-btn {
-      display: flex;
-      align-items: flex-start;
-      gap: 7px;
-      width: 100%;
-      padding: 6px 9px;
-      border: 1px solid var(--border);
-      border-left: 2.5px solid var(--accent);
-      border-radius: 6px;
-      background: var(--comment-inset-bg);
-      text-align: left;
-      font-size: 12px;
-      line-height: 1.45;
-      color: var(--ink-2);
-      min-width: 0;
+    .comment-locate {
+      display: inline-grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: 1px solid var(--accent-border);
+      border-radius: 5px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      flex: none;
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
     }
-    .comment-anchor-btn:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent-border); color: var(--ink); }
-    .comment-anchor-btn .icon { width: 13px; height: 13px; margin-top: 2px; color: var(--accent); flex: none; }
-    .comment-anchor-label {
-      flex: 1;
-      min-width: 0;
+    .comment-locate:hover:not(:disabled),
+    .comment-locate:focus-visible:not(:disabled) {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    :root[data-theme="dark"] .comment-locate:hover:not(:disabled),
+    :root[data-theme="dark"] .comment-locate:focus-visible:not(:disabled) {
+      color: #0f1218;
+    }
+    .comment-locate .icon { width: 12px; height: 12px; }
+    .comment-reply .comment-locate { width: 20px; height: 20px; }
+    .comment-reply .comment-locate .icon { width: 11px; height: 11px; }
+    .box-pick-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-right: auto;
+      height: 27px;
+      padding: 0 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12px;
       font-weight: 550;
-      color: var(--ink);
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-    }
-
-    .comment-quote-btn {
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-      width: 100%;
-      padding: 6px 9px;
-      border: 1px solid var(--border);
-      border-left: 2.5px solid var(--accent);
-      border-radius: 6px;
-      background: var(--comment-inset-bg);
-      text-align: left;
-      font-size: 12px;
-      line-height: 1.48;
-      color: var(--ink-2);
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
     }
-    .comment-quote-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--ink); }
+    .box-pick-btn:hover { background: var(--hover); color: var(--ink); border-color: var(--border-strong); }
+    .box-pick-btn[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .box-pick-btn .icon { width: 12.5px; height: 12.5px; }
 
     .comment-body {
       font-size: 13px;
@@ -1408,7 +1453,7 @@
     }
 
     /* Admin Skills Workspace */
-    .library.skills-mode { flex: 0 0 304px; width: 304px; }
+    .library.skills-mode { flex: 0 0 max(304px, var(--rail-w, 264px)); width: max(304px, var(--rail-w, 264px)); }
     .skills-sidebar {
       display: flex;
       flex-direction: column;
@@ -2130,6 +2175,7 @@
     }
 
     @media (max-width: 960px) {
+      .pane-resizer { display: none; }
       .comments-panel { position: absolute; z-index: 15; inset: 0 0 0 auto; width: min(388px, 100%); box-shadow: var(--shadow-lg); }
       .viewer-title p { display: none; }
     }
@@ -2247,6 +2293,8 @@
       </div>
     </aside>
 
+    <div id="rail-resizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
+
     <section id="viewer" class="viewer" aria-label="Viewer">
       <header class="viewer-toolbar">
         <div class="viewer-head-left">
@@ -2327,6 +2375,8 @@
           <iframe id="preview" title="Diagram preview" sandbox="allow-scripts" hidden></iframe>
           <div id="wiki-children-bar" class="wiki-children-bar" aria-label="Child diagrams" hidden></div>
         </div>
+
+        <div id="comments-resizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comments panel" tabindex="0" hidden></div>
 
         <aside id="comments-panel" class="comments-panel" aria-label="Comments" hidden>
           <div class="comments-chrome">
@@ -2632,6 +2682,7 @@
       <span id="wiki-popover-meta" class="wiki-popover-meta"></span>
     </div>
     <h4 id="wiki-popover-title" class="wiki-popover-title"></h4>
+    <p id="wiki-popover-anchor" class="wiki-popover-anchor" hidden></p>
     <p id="wiki-popover-summary" class="wiki-popover-summary" hidden></p>
     <div id="wiki-popover-thumb-wrap" class="wiki-popover-thumb" hidden>
       <img id="wiki-popover-thumb" alt="">
@@ -2700,6 +2751,13 @@
     let commentsRequest = null;
     let openReplyBoxId = null;
     let openEditBoxId = null;
+    let pickTarget = { kind: 'composer' };
+    let replyAnchor = null;
+    let replyDraftText = '';
+    let editAnchor = null;
+    let editAnchorTouched = false;
+    let editDraftText = '';
+    let pendingWikiAnchor = null;
     let flashThreadId = '';
     let flashTimer = 0;
     let resolvedExpanded = false;
@@ -2715,6 +2773,7 @@
       '{{ENDPOINT_LIST}}',
       '- Official skill & docs bundle: {{ORIGINAL_BASE}}/bundle',
       '- Page & child-page templates catalog: {{ORIGINAL_BASE}}/templates (default: {{ORIGINAL_BASE}}/templates/default.md)',
+      '- Incremental skill diff (when `skillsRev` advances): {{ORIGINAL_BASE}}/changes?since=<oldRev>',
       '- Zero-idle-token comment watcher script: {{ORIGINAL_BASE}}/watch.sh',
       '',
       '## 1. Read the official skill before writing HTML',
@@ -2729,6 +2788,7 @@
       '',
       'Individual docs (`{{ORIGINAL_BASE}}/SKILL.md`, `{{ORIGINAL_BASE}}/references/style-guide.md`, `{{ORIGINAL_BASE}}/references/<name>.md`) also remain available separately, and `?refs=...` can include extra references like `motion` in one call.',
       '**Page & child-page templates:** The `/bundle` index JSON (and `GET {{ORIGINAL_BASE}}/templates`) lists available multi-page templates (`id`, `default`, `whenToUse`, `url`). Before structuring a diagram, proposal, or multi-page Wiki, fetch the matching template (default: `GET {{ORIGINAL_BASE}}/templates/default.md`, or another template from the catalog if the user asks for it or `whenToUse` fits better) with `Authorization: Bearer $VE_KEY`. Follow the template for parent/child page organization and component diffs, and upstream `SKILL.md` / `references/*` for single-page visual rendering & checksheet QA.',
+      '**Incremental skill sync (`skillsRev`):** `/bundle`, `/templates`, `PUT` responses, and comment events include `skillsRev` (e.g. `v3-a1b2c3d4`). Remember the `skillsRev` you loaded — whenever a later response or event reports a newer `skillsRev` (or `skillsChanged: true`), fetch ONLY the incremental diff via `GET {{ORIGINAL_BASE}}/changes?since=<oldRev>` instead of re-fetching the full bundle (only re-read `/bundle` if `resetRequired: true`).',
       'Optional official helpers (`POST` JSON with `Authorization: Bearer $VE_KEY` and `Content-Type: application/json`):',
       '- Prepare: `POST {{ORIGINAL_BASE}}/prepare` (matches `visual_explainer_prepare.inputSchema`, e.g. `{"topic":"..."}`)',
       '- Prompt: `POST {{ORIGINAL_BASE}}/prompts/<name>` (e.g. `generate-web-diagram` with `{"request":"..."}`)',
@@ -2750,34 +2810,35 @@
       '- Check `render.structuredContent.report` and every diagnostic in `render.content`; decode any `type: "image"` base64 blocks to inspect the official checksheet screenshots.',
       '- Fix every `✗` diagnostic with small targeted edits to `./diagram.src.html` and re-PUT the same path until clean.',
       '- Include `<meta name="description" content="...">` for a concise 1-line hover preview summary (Light and Dark thumbnails are captured automatically on publish).',
-      '- Wiki drill-down & templates: follow the selected template (default `{{ORIGINAL_BASE}}/templates/default.md`) for L0 overview vs L1 component child pages and change diffs; publish child diagrams under `{{CHILD_PATH_EXAMPLE}}` (same scoped folder key) and add `data-ve-child="<child>"` (omit `.html`) on any SVG node (`<g class="ve-n" data-ve-child="...">`) or inline `<span>`. The WebUI viewer injects portal styling, stacked badges, hover previews, and click navigation at view time — plain appearance in standalone checksheets is expected, so do NOT add custom fake-portal CSS.',
-      '- Box-selected comments (Agent Pick): to flag open questions, trade-offs, or pending decisions directly on the rendered diagram, list pickable anchors via `GET {{BASE_URL}}/anchors?path=<url-encoded-path>` and post an element- or quote-anchored comment via `POST {{BASE_URL}}/comments` (see §4).',
-      '- **Before replying with `page.url`**, start the non-blocking background comment watcher in §3 by default (if your harness supports background/async execution), then share `page.url` from the response (also returns `page.filename`, `version`, `commentsUrl`, and `openComments`).',
+      '- Wiki drill-down & bidirectional entity deep-linking: follow the selected template (default `{{ORIGINAL_BASE}}/templates/default.md`) for L0 overview vs L1 component child pages and change diffs; give key entities stable `id` or `data-ref` attributes; publish child diagrams under `{{CHILD_PATH_EXAMPLE}}` (same scoped folder key) and use `data-ve-link="<page>#<id>"` (or `data-ve-child="<child>"`, omit `.html`) on any SVG node (`<g class="ve-n" data-ve-link="...">`), card, or inline `<span>` (including reverse parent links `../<parent>#<id>`, same-page `#<id>`, and multiple inline `<span data-ve-link="...">` chips directly on an abstract entity when it maps to multiple targets). The WebUI viewer injects portal styling, badges, hover previews, and smooth scroll-to-entity focus frames at view time — plain appearance in standalone checksheets is expected, so do NOT add custom fake-portal CSS.',
+      '- Box-selected comments (Agent Pick): to flag open questions, trade-offs, or pending decisions directly on the rendered diagram, list pickable anchors via `GET {{BASE_URL}}/anchors?path=<url-encoded-path>` and post an element- or quote-anchored comment or reply via `POST {{BASE_URL}}/comments` (see §4).',
+      '- **Before replying with `page.url`**, start the non-blocking background comment watcher in §3 by default (if your harness supports background/async execution), then share `page.url` from the response (also returns `page.filename`, `version`, `commentsUrl`, `openComments`, and `skillsRev`).',
       '',
       '## 3. Live comment listener (default, zero idle tokens)',
       '',
       'By default, after publishing and passing visual checks, start **ONE non-blocking background watcher** (using your harness background task / async command runner — never block your reply) **before** replying with `page.url`, so the WebUI immediately shows an active listener and any new comment, reply, reopen, or **Send** wakes you automatically without burning idle LLM tokens:',
       "- Fetch the zero-dependency POSIX watcher once: `curl -fsSL -H \"Authorization: Bearer $VE_KEY\" '{{ORIGINAL_BASE}}/watch.sh' -o ./ve-watch.sh && chmod +x ./ve-watch.sh`",
-      "- Start ONE background watcher covering the whole scope: `VE_KEY=\"$VE_KEY\" ./ve-watch.sh --url '{{EVENTS_BASE_URL}}'` (omit `--path` for Folder API so ONE connection covers the whole folder & all child pages{{WATCH_SCOPE_NOTE}}; **NEVER** run bare `once=1` curl loops or open parallel per-page watchers!). If your harness has no non-blocking background task capability, skip this step rather than blocking your reply.",
+      "- Start ONE background watcher covering the whole scope: `VE_KEY=\"$VE_KEY\" ./ve-watch.sh --url '{{EVENTS_BASE_URL}}'` (add `--skills-rev <rev>` with your loaded `skillsRev` so events flag `skillsChanged: true` if skills update; omit `--path` for Folder API so ONE connection covers the whole folder & all child pages{{WATCH_SCOPE_NOTE}}; **NEVER** run bare `once=1` curl loops or open parallel per-page watchers!). If your harness has no non-blocking background task capability, skip this step rather than blocking your reply.",
       '- **Default event behavior:** omitting `--events` watches ALL comment events (`comment.created`, `comment.replied`, `comment.reopened`, `comment.dispatch`) so normal comments and replies wake you immediately. Add `--events comment.dispatch` only if batch-then-Send mode is preferred.',
       '- **Key-lifetime lifecycle & auto-stop:** `./ve-watch.sh` passes `VE_KEY` via stdin (never in `ps aux`), swallows `204` idle polls locally (**0 LLM tokens, ~0% CPU**), auto-recovers with backoff across server restarts, enforces a single watcher per scope (auto-replacing any stale watcher via PID lock), and auto-exits with `{"status":"key_expired","action":"stop"}` as soon as the scoped key expires or is revoked.',
       '- **On `{"status":"key_expired",...}`, `{"status":"scope_gone",...}`, or `{"status":"idle_timeout",...}`:** stop quietly and **DO NOT re-arm**.',
       '- **When a real comment event (`"type":"comment.*"`) arrives:**',
-      '  1. Fetch open comments (`GET {{COMMENT_LIST_URL}}`{{COMMENT_LIST_SUFFIX}}) and current source (`GET {{READ_SOURCE_URL}}`) to confirm the latest threads and HTML.',
-      "  2. Edit `./diagram.src.html` locally, re-`PUT` the same path (with optional `?note=...` or `-H 'X-VE-Note: ...'`), and verify `./diagram.render.json` has no `✗` diagnostics.",
-      '  3. Resolve each addressed thread via `POST {{BASE_URL}}/comments/<threadId>/resolve` with `{"note":"Done in v2: ..."}` (or reply via `POST {{BASE_URL}}/comments` if clarification is needed).',
-      "  4. **Re-arm** the single background watcher with `--after <eventId>` from the received event (`VE_KEY=\"$VE_KEY\" ./ve-watch.sh --url '{{EVENTS_BASE_URL}}' --after <eventId>`) before finishing your reply so nothing posted while editing is missed.",
+      '  1. If the event reports `skillsChanged: true` or a newer `skillsRev` than you loaded, fetch `GET {{ORIGINAL_BASE}}/changes?since=<oldRev>` first so edits follow the latest conventions. Then fetch open comments (`GET {{COMMENT_LIST_URL}}`{{COMMENT_LIST_SUFFIX}}) and current source (`GET {{READ_SOURCE_URL}}`) to confirm the latest threads and HTML.',
+      "  2. When diagram edits are requested, edit `./diagram.src.html` locally, re-`PUT` the same path (with optional `?note=...` or `-H 'X-VE-Note: ...'`), and verify `./diagram.render.json` has no `✗` diagnostics.",
+      '  3. **Reply-first comment etiquette:** always **reply inside the thread** (`POST {{BASE_URL}}/comments` with `replyTo`, optionally with `where` to point at a specific diagram element) to answer questions, discuss trade-offs, ask for clarification, or report partial progress — **keep the thread OPEN** until the discussion is settled. Only resolve (`POST {{BASE_URL}}/comments/<threadId>/resolve` with `{"note":"Done in v2: ..."}`) after addressing a concrete edit request or once the reviewer explicitly agrees it is settled; never prematurely resolve an open discussion.',
+      "  4. **Re-arm** the single background watcher with `--after <eventId>` (and current `--skills-rev <rev>`) from the received event (`VE_KEY=\"$VE_KEY\" ./ve-watch.sh --url '{{EVENTS_BASE_URL}}' --after <eventId>`) before finishing your reply so nothing posted while editing is missed.",
       '- *Context hygiene tip:* for long-lived watching after heavy diagram authoring, prefer a lightweight/fresh session context if your harness supports it.',
       '',
       '## 4. Comments, SSE & versions reference',
       '',
       '- List open comments: `GET {{COMMENT_LIST_URL}}`{{COMMENT_LIST_SUFFIX}}. Returns structured `threads` (anchor quote/selector/headings, `version`, `replies`) and a readable `summary`.',
-      '- Box-selected comments (Agent Pick): list pickable elements on any rendered page via `GET {{BASE_URL}}/anchors?path=<url-encoded-path>` (returns exact `selector`, `tag`, `label`, `ref`, `headings`), then create a box-anchored comment via `POST {{BASE_URL}}/comments` with `{"path":{{REPLY_PATH_ARG}},"where":{"kind":"element","selector":"#node-id"},"body":"..."}` (also accepts `"ref":"<data-ref>"` or `{"kind":"text","quote":"..."}` — server auto-resolves the box selector and returns `anchorMatched: true`). Great for flagging open questions, trade-offs, or pending decisions directly on the diagram.',
+      '- Box-selected comments (Agent Pick): list pickable elements on any rendered page via `GET {{BASE_URL}}/anchors?path=<url-encoded-path>` (returns exact `selector`, `tag`, `label`, `ref`, `headings`), then create a box-anchored comment or reply via `POST {{BASE_URL}}/comments` with `{"path":{{REPLY_PATH_ARG}},"where":{"kind":"element","selector":"#node-id"},"body":"..."}` (also accepts `"ref":"<data-ref>"` or `{"kind":"text","quote":"..."}` — server auto-resolves the box selector and returns `anchorMatched: true`). Great for flagging open questions, trade-offs, or pending decisions directly on the diagram.',
       '- Read current source: `GET {{READ_SOURCE_URL}}` — edit locally and re-`PUT` the same path for a new version (`v2`, `v3`, …).',
-      '- Reply: `POST {{BASE_URL}}/comments` with `{"path":{{REPLY_PATH_ARG}},"replyTo":"c_1","body":"..."}` (replying to a resolved thread reopens it automatically).',
-      '- Resolve: `POST {{BASE_URL}}/comments/<threadId>/resolve` with `{"note":"Done in v2: ..."}` (optional `note` is posted as a reply first).',
+      '- Reply: `POST {{BASE_URL}}/comments` with `{"path":{{REPLY_PATH_ARG}},"replyTo":"c_1","body":"..."}` (optional `"where"` box anchor highlights a region for that reply; replying to a resolved thread reopens it automatically). Edit body/anchor via `PATCH {{BASE_URL}}/comments/<id>`.',
+      '- Resolve: `POST {{BASE_URL}}/comments/<threadId>/resolve` with `{"note":"Done in v2: ..."}` (optional `note` is posted as a reply first — use only after addressing concrete changes or once discussion is settled).',
       '- Reopen: `POST {{BASE_URL}}/comments/<threadId>/reopen`.',
-      "- Watcher stream mode / raw SSE (for daemon runners): `VE_KEY=\"$VE_KEY\" ./ve-watch.sh --url '{{EVENTS_BASE_URL}}' --mode stream` or `GET {{EVENTS_STREAM_URL}}` (supports `Last-Event-ID` / `after=<id>`, optional `path=`, `events=comment.dispatch`, `client=`).",
+      '- Incremental skill diff: `GET {{ORIGINAL_BASE}}/changes?since=<skillsRev>` returns `{ upToDate, skillsRev, changedDocs, diff }` (or `resetRequired: true`).',
+      "- Watcher stream mode / raw SSE (for daemon runners): `VE_KEY=\"$VE_KEY\" ./ve-watch.sh --url '{{EVENTS_BASE_URL}}' --mode stream` or `GET {{EVENTS_STREAM_URL}}` (supports `Last-Event-ID` / `after=<id>`, optional `path=`, `events=comment.dispatch`, `skillsRev=`, `client=`).",
       '- Folder tree & moves: `GET {{BASE_URL}}/tree` (list folder & child pages); `POST/PATCH/DELETE {{BASE_URL}}/folders`; `PATCH {{BASE_URL}}/files/<path>` `{"path":"new/name.html"}`.',
       '- Version history{{VERSION_HINT}}: `GET {{VERSION_BASE}}/versions`, `GET {{VERSION_BASE}}/versions/v2`, `POST {{VERSION_BASE}}/restore` `{"version":"v2"}`.',
     ].join('\n');
@@ -2898,6 +2959,155 @@
       noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 3800);
     }
 
+    const RAIL_MIN = 200;
+    const RAIL_MAX = 460;
+    const RAIL_DEFAULT = 264;
+    const RAIL_STORAGE_KEY = 've_rail_width';
+    const COMMENTS_MIN = 300;
+    const COMMENTS_MAX = 600;
+    const COMMENTS_DEFAULT = 388;
+    const COMMENTS_STORAGE_KEY = 've_comments_width';
+    const STAGE_MIN = 360;
+    const narrowResizerMedia = window.matchMedia('(max-width: 960px)');
+    function readStoredWidth(key, fallback, min, max) {
+      try {
+        const raw = Number(localStorage.getItem(key));
+        if (Number.isFinite(raw) && raw >= min && raw <= max) return Math.round(raw);
+      } catch {}
+      return fallback;
+    }
+    let railWidth = readStoredWidth(RAIL_STORAGE_KEY, RAIL_DEFAULT, RAIL_MIN, RAIL_MAX);
+    let commentsWidth = readStoredWidth(COMMENTS_STORAGE_KEY, COMMENTS_DEFAULT, COMMENTS_MIN, COMMENTS_MAX);
+    function clampPaneWidths() {
+      const vw = Math.max(window.innerWidth || 0, 0);
+      const inlineNav = !compact.matches && !$('library').hidden;
+      const inlineComments = !narrowResizerMedia.matches && !$('comments-panel').hidden;
+      const railMin = isSkillsMode() ? Math.max(RAIL_MIN, 304) : RAIL_MIN;
+      let nextRail = Math.max(railMin, Math.min(RAIL_MAX, railWidth));
+      let nextComments = Math.max(COMMENTS_MIN, Math.min(COMMENTS_MAX, commentsWidth));
+      if (vw > 0 && !narrowResizerMedia.matches) {
+        if (inlineNav) {
+          const maxRail = Math.min(RAIL_MAX, Math.max(railMin, vw - STAGE_MIN - (inlineComments ? nextComments : 0)));
+          nextRail = Math.min(nextRail, maxRail);
+        }
+        if (inlineComments) {
+          const maxComments = Math.min(COMMENTS_MAX, Math.max(COMMENTS_MIN, vw - STAGE_MIN - (inlineNav ? nextRail : 0)));
+          nextComments = Math.min(nextComments, maxComments);
+        }
+      }
+      return { rail: Math.round(nextRail), comments: Math.round(nextComments), railMin };
+    }
+    function applyPaneWidths(persist = false) {
+      const { rail, comments, railMin } = clampPaneWidths();
+      document.documentElement.style.setProperty('--rail-w', rail + 'px');
+      document.documentElement.style.setProperty('--comments-w', comments + 'px');
+      const railHandle = $('rail-resizer');
+      if (railHandle) {
+        railHandle.setAttribute('aria-valuemin', String(railMin));
+        railHandle.setAttribute('aria-valuemax', String(RAIL_MAX));
+        railHandle.setAttribute('aria-valuenow', String(rail));
+      }
+      const commentsHandle = $('comments-resizer');
+      if (commentsHandle) {
+        commentsHandle.setAttribute('aria-valuemin', String(COMMENTS_MIN));
+        commentsHandle.setAttribute('aria-valuemax', String(COMMENTS_MAX));
+        commentsHandle.setAttribute('aria-valuenow', String(comments));
+      }
+      if (persist) {
+        try {
+          localStorage.setItem(RAIL_STORAGE_KEY, String(Math.round(railWidth)));
+          localStorage.setItem(COMMENTS_STORAGE_KEY, String(Math.round(commentsWidth)));
+        } catch {}
+      }
+    }
+    function syncResizers() {
+      const narrow = narrowResizerMedia.matches;
+      const railHandle = $('rail-resizer');
+      const commentsHandle = $('comments-resizer');
+      if (railHandle) railHandle.hidden = narrow || $('library').hidden;
+      if (commentsHandle) commentsHandle.hidden = narrow || $('comments-panel').hidden;
+      applyPaneWidths(false);
+    }
+    function initPaneResizers() {
+      function bindResizer(handle, paneEl, opts) {
+        if (!handle || !paneEl) return;
+        let drag = null;
+        const finish = (persist) => {
+          if (!drag) return;
+          const pointerId = drag.pointerId;
+          drag = null;
+          handle.classList.remove('is-dragging');
+          document.body.classList.remove('is-resizing');
+          try { handle.releasePointerCapture(pointerId); } catch {}
+          applyPaneWidths(persist);
+        };
+        handle.addEventListener('pointerdown', e => {
+          if (e.button !== 0 || narrowResizerMedia.matches || handle.hidden) return;
+          e.preventDefault();
+          drag = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startWidth: Math.round(paneEl.getBoundingClientRect().width) || opts.get(),
+          };
+          handle.classList.add('is-dragging');
+          document.body.classList.add('is-resizing');
+          try { handle.setPointerCapture(e.pointerId); } catch {}
+        });
+        handle.addEventListener('pointermove', e => {
+          if (!drag || e.pointerId !== drag.pointerId) return;
+          const delta = (e.clientX - drag.startX) * opts.dir;
+          const min = opts.min();
+          const vw = Math.max(window.innerWidth || 0, 0);
+          const other = opts.otherWidth();
+          const dynMax = vw > 0 ? Math.min(opts.max, Math.max(min, vw - STAGE_MIN - other)) : opts.max;
+          opts.set(Math.max(min, Math.min(dynMax, drag.startWidth + delta)));
+          applyPaneWidths(false);
+        });
+        handle.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.pointerId) finish(true); });
+        handle.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.pointerId) finish(true); });
+        handle.addEventListener('dblclick', () => {
+          opts.set(opts.def);
+          applyPaneWidths(true);
+        });
+        handle.addEventListener('keydown', e => {
+          const min = opts.min();
+          const vw = Math.max(window.innerWidth || 0, 0);
+          const dynMax = vw > 0 ? Math.min(opts.max, Math.max(min, vw - STAGE_MIN - opts.otherWidth())) : opts.max;
+          let next = null;
+          if (e.key === 'ArrowLeft') next = opts.get() - 16 * opts.dir;
+          else if (e.key === 'ArrowRight') next = opts.get() + 16 * opts.dir;
+          else if (e.key === 'Home') next = min;
+          else if (e.key === 'End') next = dynMax;
+          else if (e.key === 'Enter' || e.key === '0') next = opts.def;
+          if (next === null) return;
+          e.preventDefault();
+          opts.set(Math.max(min, Math.min(dynMax, next)));
+          applyPaneWidths(true);
+        });
+      }
+      bindResizer($('rail-resizer'), $('library'), {
+        dir: 1,
+        def: RAIL_DEFAULT,
+        max: RAIL_MAX,
+        min: () => (isSkillsMode() ? Math.max(RAIL_MIN, 304) : RAIL_MIN),
+        get: () => railWidth,
+        set: v => { railWidth = Math.round(v); },
+        otherWidth: () => (!narrowResizerMedia.matches && !$('comments-panel').hidden ? commentsWidth : 0),
+      });
+      bindResizer($('comments-resizer'), $('comments-panel'), {
+        dir: -1,
+        def: COMMENTS_DEFAULT,
+        max: COMMENTS_MAX,
+        min: () => COMMENTS_MIN,
+        get: () => commentsWidth,
+        set: v => { commentsWidth = Math.round(v); },
+        otherWidth: () => (!compact.matches && !$('library').hidden ? railWidth : 0),
+      });
+      window.addEventListener('resize', () => syncResizers(), { passive: true });
+      narrowResizerMedia.addEventListener('change', () => syncResizers());
+      syncResizers();
+    }
+
     function applyNavigation() {
       const open = compact.matches ? mobileNavOpen : desktopNavOpen;
       const modal = compact.matches && open;
@@ -2913,6 +3123,7 @@
         $('library').removeAttribute('role');
         $('library').removeAttribute('aria-modal');
       }
+      syncResizers();
     }
 
     function setNavigation(open, restoreFocus = false) {
@@ -2971,8 +3182,8 @@
       commentListeners = null;
       currentPageVersion = null;
       commentAnchor = null;
-      openReplyBoxId = null;
-      openEditBoxId = null;
+      pendingWikiAnchor = null;
+      resetReplyEditState();
       document.title = isSkillsMode() ? 'Admin Skills · Visual Explainer' : 'Visual Explainer';
     }
 
@@ -3023,6 +3234,19 @@
       return [prefix, folder.name, path].filter(Boolean).join(' / ');
     }
 
+    function folderSlashPath(entityId, path = '') {
+      const folder = entityCatalog.entities.find(entity => entity.id === entityId);
+      if (!folder) return path;
+      const prefix = folder.parent ? folderSlashPath(folder.parent.entityId, folder.parent.path) : '';
+      return [prefix, folder.name, path].filter(Boolean).join('/');
+    }
+
+    function parseIsoTs(value) {
+      if (!value) return 0;
+      const ts = Date.parse(value);
+      return Number.isFinite(ts) ? ts : 0;
+    }
+
     function stripHtmlExt(value) {
       return typeof value === 'string' ? value.replace(/\.html?$/i, '') : '';
     }
@@ -3070,17 +3294,28 @@
       pop.setAttribute('aria-hidden', 'true');
     }
 
-    function showWikiPopover(target, screenRect) {
+    function showWikiPopover(target, screenRect, anchor = '') {
       const pop = $('wiki-popover');
       if (!pop || !target || !screenRect || document.querySelector('dialog[open]') || contextMenuState) {
         hideWikiPopover();
         return;
       }
       const isSkill = Boolean(target._isSkill);
+      const cleanAnchor = typeof anchor === 'string' ? anchor.trim().replace(/^#/, '') : '';
+      const isSamePage = isSkill
+        ? (target.id === selectedSkillId)
+        : (Boolean(selected) && target.filename === selected.filename);
       const childCount = isSkill ? skillChildrenOf(target).length : wikiDirectChildCount(target);
       const titleText = isSkill ? (target.title || target.id) : pageTitle(target);
-      $('wiki-popover-meta').textContent = childCount > 0 ? `${childCount} sub` : 'Detail';
+      $('wiki-popover-meta').textContent = isSamePage && cleanAnchor
+        ? 'On this page'
+        : (childCount > 0 ? `${childCount} sub` : 'Detail');
       $('wiki-popover-title').textContent = titleText;
+      const anchorEl = $('wiki-popover-anchor');
+      if (anchorEl) {
+        anchorEl.textContent = cleanAnchor ? `↳ #${cleanAnchor}` : '';
+        anchorEl.hidden = !cleanAnchor;
+      }
       const summary = (target.summary || '').trim();
       $('wiki-popover-summary').textContent = summary;
       $('wiki-popover-summary').hidden = !summary;
@@ -3098,6 +3333,8 @@
         thumbImg.removeAttribute('src');
       }
       $('wiki-popover-path').textContent = isSkill ? `Skills / ${target.id}` : displayPagePath(target);
+      const cta = pop.querySelector('.wiki-popover-cta');
+      if (cta) cta.textContent = isSamePage && cleanAnchor ? 'Jump to section ↵' : 'Click to open ↵';
       pop.hidden = false;
       pop.setAttribute('aria-hidden', 'false');
       const pw = pop.offsetWidth || 304;
@@ -3247,6 +3484,9 @@
         const scopePages = (skillsData?.explainers || []).map(item => ({
           filename: item.id,
           path: item.id,
+          fullPath: item.id,
+          entityName: 'Skills',
+          sameEntity: true,
           stem: item.id.includes('/') ? item.id.split('/').pop() : item.id,
           title: item.title || item.id,
           summary: item.summary || '',
@@ -3264,21 +3504,33 @@
       const curPath = pagePath(selected);
       const curStem = stripHtmlExt(curPath);
       const curDir = curPath.includes('/') ? curPath.slice(0, curPath.lastIndexOf('/')) : '';
-      const scopePages = pages
-        .filter(p => p.entityId === selected.entityId)
-        .map(p => ({
+      const entityNameById = new Map(entityCatalog.entities.map(entity => [entity.id, entity.name]));
+      const toWikiEntry = (p, sameEntity) => {
+        const relPath = pagePath(p);
+        const entitySlash = p.entityId ? folderSlashPath(p.entityId) : '';
+        return {
           filename: p.filename,
-          path: pagePath(p),
-          stem: stripHtmlExt(pagePath(p).split('/').pop()),
+          path: relPath,
+          fullPath: [entitySlash, relPath].filter(Boolean).join('/'),
+          entityName: p.entityId ? (entityNameById.get(p.entityId) || '') : '',
+          sameEntity,
+          stem: stripHtmlExt(relPath.split('/').pop()),
           title: pageTitle(p),
           summary: p.summary || '',
           childCount: wikiDirectChildCount(p),
           thumbUrl: p.thumbUrl || null,
-        }));
+        };
+      };
+      const sameEntityPages = [];
+      const otherEntityPages = [];
+      for (const p of pages) {
+        if (p.entityId === selected.entityId) sameEntityPages.push(toWikiEntry(p, true));
+        else otherEntityPages.push(toWikiEntry(p, false));
+      }
       sendToIframe({
         type: 've-wiki:pages',
         current: { filename: selected.filename, path: curPath, stem: curStem, dir: curDir },
-        pages: scopePages,
+        pages: [...sameEntityPages, ...otherEntityPages],
       });
     }
 
@@ -3370,7 +3622,8 @@
         if (!anchors.has(entityId)) {
           const entity = entityCatalog.entities.find(entry => entry.id === entityId);
           const parent = entity.parent ? directory(entity.parent.entityId, entity.parent.path) : root;
-          const node = { name: entity.name, entityId, path: '', folders: new Map(), pages: [] };
+          const entityTs = Math.max(parseIsoTs(entity.updatedAt), parseIsoTs(entity.createdAt));
+          const node = { name: entity.name, entityId, path: '', entityTs, folders: new Map(), pages: [] };
           parent.folders.set('anchor:' + entityId, node);
           anchors.set(entityId, node);
         }
@@ -3378,7 +3631,7 @@
         let prefix = '';
         for (const name of path.split('/').filter(Boolean)) {
           prefix = prefix ? prefix + '/' + name : name;
-          if (!node.folders.has(name)) node.folders.set(name, { name, entityId, path: prefix, folders: new Map(), pages: [] });
+          if (!node.folders.has(name)) node.folders.set(name, { name, entityId, path: prefix, entityTs: 0, folders: new Map(), pages: [] });
           node = node.folders.get(name);
         }
         return node;
@@ -3392,6 +3645,15 @@
       for (const page of filtered) {
         const path = pagePath(page);
         directory(page.entityId, path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '').pages.push(page);
+      }
+      const folderTsMemo = new WeakMap();
+      function folderLatestTs(node) {
+        if (folderTsMemo.has(node)) return folderTsMemo.get(node);
+        let latest = node.entityTs || 0;
+        for (const page of node.pages) latest = Math.max(latest, parseIsoTs(page.modified));
+        for (const child of node.folders.values()) latest = Math.max(latest, folderLatestTs(child));
+        folderTsMemo.set(node, latest);
+        return latest;
       }
       function appendNode(node, container) {
         // Pair plain subfolders with a sibling page of matching stem (Feishu-Wiki page-as-parent).
@@ -3408,7 +3670,12 @@
             }
           }
         }
-        for (const [folderKey, child] of [...node.folders.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, 'en'))) {
+        const sortedFolders = [...node.folders.entries()].sort((a, b) => {
+          const diff = folderLatestTs(b[1]) - folderLatestTs(a[1]);
+          if (diff !== 0) return diff;
+          return a[1].name.localeCompare(b[1].name, 'en');
+        });
+        for (const [folderKey, child] of sortedFolders) {
           if (pairedKeys.has(folderKey)) continue;
           const details = document.createElement('details');
           details.className = 'folder';
@@ -3543,6 +3810,12 @@
           $('placeholder').hidden = true;
           $('stage').setAttribute('aria-busy', 'false');
           syncIframeComments();
+          const activeTarget = isSkillsMode() ? selectedSkillId : selected?.filename;
+          if (pendingWikiAnchor && pendingWikiAnchor.filename === activeTarget) {
+            const anchor = pendingWikiAnchor.anchor;
+            pendingWikiAnchor = null;
+            if (anchor) sendToIframe({ type: 've-wiki:focus', anchor });
+          }
         });
         frame.addEventListener('error', () => {
           if (previewRequest !== request) return;
@@ -3592,8 +3865,7 @@
       $('pick-element').hidden = !canEdit();
       if (prevFilename !== page.filename) {
         clearCommentAnchor();
-        openReplyBoxId = null;
-        openEditBoxId = null;
+        resetReplyEditState();
         commentListeners = null;
         setPickMode(false);
       }
@@ -3846,6 +4118,7 @@
       try {
         if (document.fullscreenElement) await document.exitFullscreen();
         else await document.documentElement.requestFullscreen();
+        syncFullscreenButton();
       } catch {
         notify('Fullscreen is not available in this browser.');
       }
@@ -4156,6 +4429,7 @@
         });
         if (canEdit() && page.entityId) {
           item('New child page', () => requireAdmin(() => openNewChildPage(page)));
+          item('New folder', () => requireAdmin(() => openEditor('new-folder', { entityId: page.entityId, path: stripHtmlExt(pagePath(page)) })));
         }
         item('Version history', () => openVersions(page));
         item('File API', () => openFileApi(page));
@@ -4376,7 +4650,7 @@
       $('edit-name').required = nameOnly;
       $('edit-name-label').textContent = mode === 'page' ? 'Name' : 'Folder name';
       const rawLeaf = anchored ? anchor.name : (context.path || (context.page ? pagePath(context.page) : '')).split('/').pop();
-      $('edit-name').value = mode === 'page' ? stripHtmlExt(rawLeaf) : rawLeaf;
+      $('edit-name').value = mode === 'new-folder' ? '' : (mode === 'page' ? stripHtmlExt(rawLeaf) : rawLeaf);
       $('edit-path-field').hidden = nameOnly;
       $('edit-path').required = !nameOnly && !anchored;
       $('edit-path').readOnly = false;
@@ -5040,20 +5314,61 @@
     function sendToIframe(message) {
       try { $('preview')?.contentWindow?.postMessage(message, '*'); } catch {}
     }
-    function setPickMode(active) {
-      pickMode = Boolean(active) && canWriteComments() && hasActiveTarget();
+    function resetReplyEditState() {
+      openReplyBoxId = null;
+      openEditBoxId = null;
+      replyAnchor = null;
+      replyDraftText = '';
+      editAnchor = null;
+      editAnchorTouched = false;
+      editDraftText = '';
+      pickTarget = { kind: 'composer' };
+    }
+    function activeDraftSelector() {
+      if (openReplyBoxId) return replyAnchor?.selector || '';
+      if (openEditBoxId) return editAnchor?.selector || '';
+      return commentAnchor?.selector || '';
+    }
+    function syncDraftBox() {
+      sendToIframe({ type: 've-comment:draft-box', selector: activeDraftSelector() });
+    }
+    function syncPickButtons() {
+      const list = $('comments-list');
+      if (!list) return;
+      for (const btn of list.querySelectorAll('.box-pick-btn')) {
+        const targetId = pickTarget.kind === 'reply' ? pickTarget.threadId : pickTarget.kind === 'edit' ? pickTarget.commentId : '';
+        const active = pickMode && btn.dataset.pickKind === pickTarget.kind && btn.dataset.pickTargetId === targetId;
+        btn.setAttribute('aria-pressed', String(active));
+      }
+    }
+    function setPickMode(active, target = null) {
+      const nextActive = Boolean(active) && canWriteComments() && hasActiveTarget();
+      if (nextActive) {
+        if (target) pickTarget = target;
+        else if (openReplyBoxId) pickTarget = { kind: 'reply', threadId: openReplyBoxId };
+        else if (openEditBoxId) pickTarget = { kind: 'edit', commentId: openEditBoxId };
+        else pickTarget = { kind: 'composer' };
+      } else if (target) {
+        pickTarget = target;
+      } else {
+        pickTarget = openReplyBoxId ? { kind: 'reply', threadId: openReplyBoxId }
+          : openEditBoxId ? { kind: 'edit', commentId: openEditBoxId }
+          : { kind: 'composer' };
+      }
+      pickMode = nextActive;
       $('pick-element').setAttribute('aria-pressed', String(pickMode));
       const label = isSkillsMode() && !isSkillsEditable()
         ? 'Unlock Skill Editing to pick elements'
         : (pickMode ? 'Cancel picking (Esc)' : 'Pick element to comment');
       $('pick-element').setAttribute('aria-label', label);
       $('pick-element').title = label;
+      syncPickButtons();
       sendToIframe({ type: 've-comment:pick', active: pickMode });
     }
     function clearCommentAnchor() {
       commentAnchor = null;
       renderComposerAnchor();
-      sendToIframe({ type: 've-comment:draft-box', selector: '' });
+      syncDraftBox();
     }
     function stopListenersPoll() {
       if (listenersPollTimer !== null) {
@@ -5137,6 +5452,7 @@
         sendToIframe({ type: 've-comment:draft-box', selector: '' });
         sendToIframe({ type: 've-comment:hover', id: '' });
       }
+      syncResizers();
       if (commentsPanelOpen && hasActiveTarget()) {
         renderComposerAnchor();
         updateDispatchBar();
@@ -5170,15 +5486,33 @@
       const mode = currentThemeMode();
       sendToIframe({ type: 've-theme', mode: mode === 'auto' ? 'auto' : 'manual', theme: currentTheme() });
       const openThreads = commentThreads.filter(t => t.status === 'open');
-      const boxes = openThreads.map(t => ({
-        id: t.id,
-        selector: t.where?.selector || '',
-        quote: t.where?.quote || '',
-        authorRole: isAgentAuthor(t.author) ? 'agent' : 'human',
-        authorName: t.author?.name || '',
-      })).filter(m => m.selector);
+      const boxes = [];
+      for (const t of openThreads) {
+        if (t.where?.selector) {
+          boxes.push({
+            id: t.id,
+            threadId: t.id,
+            selector: t.where.selector,
+            quote: t.where.quote || '',
+            authorRole: isAgentAuthor(t.author) ? 'agent' : 'human',
+            authorName: t.author?.name || '',
+          });
+        }
+        for (const reply of (t.replies || [])) {
+          if (reply.where?.selector) {
+            boxes.push({
+              id: reply.id,
+              threadId: t.id,
+              selector: reply.where.selector,
+              quote: reply.where.quote || '',
+              authorRole: isAgentAuthor(reply.author) ? 'agent' : 'human',
+              authorName: reply.author?.name || '',
+            });
+          }
+        }
+      }
       sendToIframe({ type: 've-comment:sync', threads: boxes });
-      sendToIframe({ type: 've-comment:draft-box', selector: commentAnchor?.selector || '' });
+      syncDraftBox();
       if (pickMode) sendToIframe({ type: 've-comment:pick', active: true });
       syncIframeWiki();
     }
@@ -5712,6 +6046,67 @@
       }
       return frag;
     }
+    function hasWhereAnchor(where) {
+      return Boolean(where && (where.selector || where.kind === 'element' || where.kind === 'text'));
+    }
+    function makeLocateButton(id, where, fallbackHoverId = '') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'comment-locate';
+      btn.title = 'Hover to highlight · Click to scroll';
+      btn.setAttribute('aria-label', 'Highlight on diagram');
+      btn.append(boxIcon());
+      if (where?.selector) {
+        btn.addEventListener('pointerenter', () => sendToIframe({ type: 've-comment:hover', id }));
+        btn.addEventListener('pointerleave', () => sendToIframe({ type: 've-comment:hover', id: fallbackHoverId }));
+        btn.addEventListener('focus', () => sendToIframe({ type: 've-comment:hover', id }));
+        btn.addEventListener('blur', () => sendToIframe({ type: 've-comment:hover', id: '' }));
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          sendToIframe({ type: 've-comment:focus', id, selector: where.selector });
+        });
+      } else {
+        btn.disabled = true;
+      }
+      return btn;
+    }
+    function makeBoxAnchorChip(onClear) {
+      const chip = document.createElement('div');
+      chip.className = 'anchor-chip';
+      const pill = document.createElement('span');
+      pill.className = 'anchor-box-pill';
+      const label = document.createElement('span');
+      label.textContent = 'Selected area';
+      pill.append(boxIcon(), label);
+      const clear = document.createElement('button');
+      clear.type = 'button';
+      clear.className = 'anchor-clear';
+      clear.title = 'Clear selection';
+      clear.setAttribute('aria-label', 'Clear selection');
+      clear.textContent = '×';
+      clear.addEventListener('click', onClear);
+      chip.append(pill, clear);
+      return chip;
+    }
+    function makeBoxPickButton(kind, targetId) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'box-pick-btn';
+      btn.dataset.pickKind = kind;
+      btn.dataset.pickTargetId = targetId;
+      const active = pickMode && pickTarget.kind === kind && (kind === 'reply' ? pickTarget.threadId : pickTarget.commentId) === targetId;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.title = 'Pick element on diagram';
+      const label = document.createElement('span');
+      label.textContent = 'Pick';
+      btn.append(boxIcon(), label);
+      btn.addEventListener('click', () => {
+        const isSame = pickMode && pickTarget.kind === kind && (kind === 'reply' ? pickTarget.threadId : pickTarget.commentId) === targetId;
+        const target = kind === 'reply' ? { kind: 'reply', threadId: targetId } : { kind: 'edit', commentId: targetId };
+        setPickMode(!isSame, target);
+      });
+      return btn;
+    }
     function renderComposerAnchor() {
       if (!commentAnchor || commentAnchor.kind === 'page') {
         $('comment-anchor').hidden = true;
@@ -5721,16 +6116,10 @@
         return;
       }
       $('comment-anchor').hidden = false;
-      if (commentAnchor.kind === 'text' && commentAnchor.quote) {
-        $('comment-anchor-box').hidden = true;
-        $('comment-anchor-quote').hidden = false;
-        $('comment-anchor-quote').textContent = `“${commentAnchor.quote}”`;
-      } else {
-        $('comment-anchor-quote').hidden = true;
-        $('comment-anchor-quote').textContent = '';
-        $('comment-anchor-box').hidden = false;
-        $('comment-anchor-box-label').textContent = describeElementAnchor(commentAnchor);
-      }
+      $('comment-anchor-quote').hidden = true;
+      $('comment-anchor-quote').textContent = '';
+      $('comment-anchor-box').hidden = false;
+      $('comment-anchor-box-label').textContent = 'Selected area';
     }
     function updatePageOpenCount(filename, counts) {
       const item = pages.find(p => p.filename === filename);
@@ -5837,8 +6226,9 @@
       const card = document.createElement('article');
       card.className = 'comment-card' + (thread.status === 'resolved' ? ' resolved' : '');
       card.dataset.threadId = thread.id;
-      if (thread.status === 'open' && thread.where?.selector) {
-        card.addEventListener('pointerenter', () => sendToIframe({ type: 've-comment:hover', id: thread.id }));
+      const threadHoverId = thread.status === 'open' && thread.where?.selector ? thread.id : '';
+      if (threadHoverId) {
+        card.addEventListener('pointerenter', () => sendToIframe({ type: 've-comment:hover', id: threadHoverId }));
         card.addEventListener('pointerleave', () => sendToIframe({ type: 've-comment:hover', id: '' }));
       }
       const meta = document.createElement('div');
@@ -5871,45 +6261,17 @@
         });
         meta.append(verBtn);
       }
+      if (hasWhereAnchor(thread.where)) {
+        meta.append(makeLocateButton(thread.id, thread.where, threadHoverId));
+      }
       const timeEl = document.createElement('span');
       timeEl.className = 'comment-time';
       timeEl.textContent = formatDate(thread.createdAt);
       meta.append(timeEl);
       card.append(meta);
 
-      if (thread.where?.kind === 'element') {
-        const anchorBtn = document.createElement('button');
-        anchorBtn.type = 'button';
-        anchorBtn.className = 'comment-anchor-btn comment-locate';
-        const anchorText = describeElementAnchor(thread.where);
-        const trail = thread.where.headings?.length ? thread.where.headings.join(' › ') : '';
-        anchorBtn.title = trail ? `${anchorText} — ${trail}` : 'Highlight on diagram';
-        anchorBtn.setAttribute('aria-label', `Highlight ${anchorText} on diagram`);
-        const labelSpan = document.createElement('span');
-        labelSpan.className = 'comment-anchor-label';
-        labelSpan.textContent = anchorText;
-        anchorBtn.append(boxIcon(), labelSpan);
-        if (thread.where.selector) {
-          anchorBtn.addEventListener('click', () => sendToIframe({ type: 've-comment:focus', id: thread.id, selector: thread.where.selector }));
-        } else {
-          anchorBtn.disabled = true;
-        }
-        card.append(anchorBtn);
-      } else if (thread.where?.kind === 'text' && thread.where.quote) {
-        const quoteBtn = document.createElement('button');
-        quoteBtn.type = 'button';
-        quoteBtn.className = 'comment-quote-btn';
-        quoteBtn.title = 'Highlight on diagram';
-        const excerpt = thread.where.quote;
-        quoteBtn.textContent = `“${excerpt.slice(0, 120)}${excerpt.length > 120 ? '…' : ''}”`;
-        quoteBtn.addEventListener('click', () => {
-          if (thread.where.selector) sendToIframe({ type: 've-comment:focus', id: thread.id, selector: thread.where.selector });
-        });
-        card.append(quoteBtn);
-      }
-
       if (openEditBoxId === thread.id && writable) {
-        card.append(makeEditBox(thread.id, thread.body));
+        card.append(makeEditBox(thread.id));
       } else {
         const body = document.createElement('div');
         body.className = 'comment-body comment-md';
@@ -5924,6 +6286,11 @@
           const replyAgent = isAgentAuthor(reply.author);
           const item = document.createElement('div');
           item.className = 'comment-reply' + (replyAgent ? ' is-agent' : '');
+          item.dataset.replyId = reply.id;
+          if (thread.status === 'open' && reply.where?.selector) {
+            item.addEventListener('pointerenter', () => sendToIframe({ type: 've-comment:hover', id: reply.id }));
+            item.addEventListener('pointerleave', () => sendToIframe({ type: 've-comment:hover', id: threadHoverId }));
+          }
           const head = document.createElement('div');
           head.className = 'comment-reply-head';
           const replyAvatar = document.createElement('span');
@@ -5939,16 +6306,28 @@
             badge.textContent = 'AI';
             head.append(badge);
           }
+          if (hasWhereAnchor(reply.where)) {
+            head.append(makeLocateButton(reply.id, reply.where, threadHoverId));
+          }
           const when = document.createElement('span');
           when.className = 'comment-reply-time';
           when.textContent = formatDate(reply.createdAt);
           head.append(when);
           if (writable) {
-            head.append(makeButton('Edit', () => { openEditBoxId = reply.id; openReplyBoxId = null; renderComments(); }, 'link-btn quiet push-right'));
+            head.append(makeButton('Edit', () => {
+              resetReplyEditState();
+              openEditBoxId = reply.id;
+              editDraftText = reply.body || '';
+              editAnchor = hasWhereAnchor(reply.where) ? { ...reply.where } : null;
+              editAnchorTouched = false;
+              setPickMode(false, { kind: 'edit', commentId: reply.id });
+              renderComments();
+              syncDraftBox();
+            }, 'link-btn quiet push-right'));
             head.append(makeButton('Delete', () => void deleteCommentItem(reply.id), 'link-btn quiet danger'));
           }
           item.append(head);
-          if (openEditBoxId === reply.id && writable) item.append(makeEditBox(reply.id, reply.body));
+          if (openEditBoxId === reply.id && writable) item.append(makeEditBox(reply.id));
           else {
             const text = document.createElement('div');
             text.className = 'comment-body comment-md';
@@ -5971,9 +6350,16 @@
         const actions = document.createElement('div');
         actions.className = 'comment-actions';
         actions.append(makeButton('Reply', () => {
-          openReplyBoxId = openReplyBoxId === thread.id ? null : thread.id;
-          openEditBoxId = null;
+          if (openReplyBoxId === thread.id) {
+            resetReplyEditState();
+            setPickMode(false);
+          } else {
+            resetReplyEditState();
+            openReplyBoxId = thread.id;
+            setPickMode(false, { kind: 'reply', threadId: thread.id });
+          }
           renderComments();
+          syncDraftBox();
         }, 'link-btn'));
         if (thread.status === 'open') {
           actions.append(makeButton('Resolve', () => void resolveThread(thread.id), 'link-btn accent'));
@@ -5985,7 +6371,16 @@
         } else {
           actions.append(makeButton('Reopen', () => void reopenThread(thread.id), 'link-btn accent'));
         }
-        actions.append(makeButton('Edit', () => { openEditBoxId = thread.id; openReplyBoxId = null; renderComments(); }, 'link-btn quiet push-right'));
+        actions.append(makeButton('Edit', () => {
+          resetReplyEditState();
+          openEditBoxId = thread.id;
+          editDraftText = thread.body || '';
+          editAnchor = hasWhereAnchor(thread.where) ? { ...thread.where } : null;
+          editAnchorTouched = false;
+          setPickMode(false, { kind: 'edit', commentId: thread.id });
+          renderComments();
+          syncDraftBox();
+        }, 'link-btn quiet push-right'));
         actions.append(makeButton('Delete', () => void deleteCommentItem(thread.id), 'link-btn quiet danger'));
         card.append(actions);
       }
@@ -5993,18 +6388,33 @@
       if (openReplyBoxId === thread.id && writable) {
         const form = document.createElement('form');
         form.className = 'reply-box';
+        if (hasWhereAnchor(replyAnchor)) {
+          form.append(makeBoxAnchorChip(() => {
+            replyAnchor = null;
+            renderComments();
+            syncDraftBox();
+          }));
+        }
         const ta = document.createElement('textarea');
+        ta.value = replyDraftText;
         ta.placeholder = thread.status === 'resolved' ? 'Reply to reopen… (⌘↵)' : 'Write a reply… (⌘↵)';
         ta.required = true;
         ta.maxLength = 8000;
+        ta.addEventListener('input', () => { replyDraftText = ta.value; });
         const row = document.createElement('div');
         row.className = 'reply-box-actions';
-        const cancel = makeButton('Cancel', () => { openReplyBoxId = null; renderComments(); }, 'btn bordered');
+        const pickBtn = makeBoxPickButton('reply', thread.id);
+        const cancel = makeButton('Cancel', () => {
+          resetReplyEditState();
+          setPickMode(false);
+          renderComments();
+          syncDraftBox();
+        }, 'btn bordered');
         const send = document.createElement('button');
         send.type = 'submit';
         send.className = 'btn primary';
         send.textContent = thread.status === 'resolved' ? 'Reply & reopen' : 'Reply';
-        row.append(cancel, send);
+        row.append(pickBtn, cancel, send);
         form.append(ta, row);
         ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) form.requestSubmit(); });
         form.addEventListener('submit', async e => {
@@ -6013,10 +6423,16 @@
           if (!text || !hasActiveTarget() || !canWriteComments()) return;
           send.disabled = true;
           try {
+            const payload = isSkillsMode()
+              ? { explainerId: selectedSkillId, replyTo: thread.id, body: text }
+              : { replyTo: thread.id, body: text };
+            if (hasWhereAnchor(replyAnchor)) payload.where = replyAnchor;
             const data = isSkillsMode()
-              ? await apiRequest('/api/skills/comments', { method: 'POST', body: { explainerId: selectedSkillId, replyTo: thread.id, body: text } })
-              : await apiRequest('/api/pages/' + encodeURIComponent(selected.filename) + '/comments', { method: 'POST', body: { replyTo: thread.id, body: text } });
-            openReplyBoxId = null;
+              ? await apiRequest('/api/skills/comments', { method: 'POST', body: payload })
+              : await apiRequest('/api/pages/' + encodeURIComponent(selected.filename) + '/comments', { method: 'POST', body: payload });
+            resetReplyEditState();
+            setPickMode(false);
+            syncDraftBox();
             if (data.reopened) notify('Comment reopened');
             await reloadActiveComments();
           } catch (error) { notify('Reply failed: ' + errorMessage(error)); }
@@ -6027,21 +6443,36 @@
       }
       return card;
     }
-    function makeEditBox(commentId, initialBody) {
+    function makeEditBox(commentId) {
       const form = document.createElement('form');
       form.className = 'edit-box';
+      if (hasWhereAnchor(editAnchor)) {
+        form.append(makeBoxAnchorChip(() => {
+          editAnchor = null;
+          editAnchorTouched = true;
+          renderComments();
+          syncDraftBox();
+        }));
+      }
       const ta = document.createElement('textarea');
-      ta.value = initialBody;
+      ta.value = editDraftText;
       ta.required = true;
       ta.maxLength = 8000;
+      ta.addEventListener('input', () => { editDraftText = ta.value; });
       const row = document.createElement('div');
       row.className = 'edit-box-actions';
-      const cancel = makeButton('Cancel', () => { openEditBoxId = null; renderComments(); }, 'btn bordered');
+      const pickBtn = makeBoxPickButton('edit', commentId);
+      const cancel = makeButton('Cancel', () => {
+        resetReplyEditState();
+        setPickMode(false);
+        renderComments();
+        syncDraftBox();
+      }, 'btn bordered');
       const save = document.createElement('button');
       save.type = 'submit';
       save.className = 'btn primary';
       save.textContent = 'Save';
-      row.append(cancel, save);
+      row.append(pickBtn, cancel, save);
       form.append(ta, row);
       ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) form.requestSubmit(); });
       form.addEventListener('submit', async e => {
@@ -6050,14 +6481,18 @@
         if (!text || !hasActiveTarget() || !canWriteComments()) return;
         save.disabled = true;
         try {
+          const payload = { body: text };
+          if (editAnchorTouched) payload.where = hasWhereAnchor(editAnchor) ? editAnchor : { kind: 'page' };
           if (isSkillsMode()) {
-            await apiRequest('/api/skills/comments/' + encodeURIComponent(commentId), { method: 'PATCH', body: { body: text } });
+            await apiRequest('/api/skills/comments/' + encodeURIComponent(commentId), { method: 'PATCH', body: payload });
           } else {
             await apiRequest('/api/pages/' + encodeURIComponent(selected.filename) + '/comments/' + encodeURIComponent(commentId), {
-              method: 'PATCH', body: { body: text },
+              method: 'PATCH', body: payload,
             });
           }
-          openEditBoxId = null;
+          resetReplyEditState();
+          setPickMode(false);
+          syncDraftBox();
           await reloadActiveComments();
         } catch (error) { notify('Save failed: ' + errorMessage(error)); }
         finally { save.disabled = false; }
@@ -6073,7 +6508,11 @@
         } else {
           await apiRequest('/api/pages/' + encodeURIComponent(selected.filename) + '/comments/' + encodeURIComponent(threadId) + '/resolve', { method: 'POST', body: {} });
         }
-        openReplyBoxId = null;
+        if (openReplyBoxId === threadId) {
+          resetReplyEditState();
+          setPickMode(false);
+          syncDraftBox();
+        }
         await reloadActiveComments();
       } catch (error) { notify('Resolve failed: ' + errorMessage(error)); }
     }
@@ -6096,16 +6535,35 @@
         } else {
           await apiRequest('/api/pages/' + encodeURIComponent(selected.filename) + '/comments/' + encodeURIComponent(commentId), { method: 'DELETE' });
         }
-        if (openEditBoxId === commentId) openEditBoxId = null;
-        if (openReplyBoxId === commentId) openReplyBoxId = null;
+        if (openEditBoxId === commentId || openReplyBoxId === commentId) {
+          resetReplyEditState();
+          setPickMode(false);
+          syncDraftBox();
+        }
         await reloadActiveComments();
       } catch (error) { notify('Delete failed: ' + errorMessage(error)); }
+    }
+    function threadNumericId(id) {
+      const m = String(id || '').match(/(\d+)$/);
+      return m ? Number(m[1]) : 0;
+    }
+    function threadLatestTs(thread) {
+      let latest = Math.max(parseIsoTs(thread.updatedAt), parseIsoTs(thread.createdAt));
+      for (const reply of (thread.replies || [])) {
+        latest = Math.max(latest, parseIsoTs(reply.createdAt), parseIsoTs(reply.updatedAt));
+      }
+      return latest;
+    }
+    function compareThreadsLatestFirst(a, b) {
+      const diff = threadLatestTs(b) - threadLatestTs(a);
+      if (diff !== 0) return diff;
+      return threadNumericId(b.id) - threadNumericId(a.id);
     }
     function renderComments() {
       const container = $('comments-list');
       const fragment = document.createDocumentFragment();
-      const openList = commentThreads.filter(t => t.status === 'open');
-      const resolvedList = commentThreads.filter(t => t.status === 'resolved');
+      const openList = commentThreads.filter(t => t.status === 'open').sort(compareThreadsLatestFirst);
+      const resolvedList = commentThreads.filter(t => t.status === 'resolved').sort(compareThreadsLatestFirst);
       if (!openList.length && !resolvedList.length) {
         const empty = document.createElement('p');
         empty.className = 'comments-empty';
@@ -6537,31 +6995,46 @@
           : (pickMode ? 'Cancel picking (Esc)' : 'Pick element to comment');
         $('pick-element').setAttribute('aria-label', label);
         $('pick-element').title = label;
+        syncPickButtons();
       } else if (event.data.type === 've-comment:focus-miss') {
         notify('Region not found in current version. Click the version tag to view original.');
       } else if (event.data.type === 've-comment:draft' && hasActiveTarget()) {
+        const applyPickedWhere = () => {
+          const pickedWhere = event.data.where || { kind: 'page' };
+          if (openReplyBoxId && pickTarget.kind === 'reply' && pickTarget.threadId === openReplyBoxId) {
+            replyAnchor = pickedWhere;
+            setCommentsPanel(true);
+            renderComments();
+            syncDraftBox();
+            $('comments-list').querySelector('.reply-box textarea')?.focus();
+            return;
+          }
+          if (openEditBoxId && pickTarget.kind === 'edit' && pickTarget.commentId === openEditBoxId) {
+            editAnchor = pickedWhere;
+            editAnchorTouched = true;
+            setCommentsPanel(true);
+            renderComments();
+            syncDraftBox();
+            $('comments-list').querySelector('.edit-box textarea')?.focus();
+            return;
+          }
+          commentAnchor = pickedWhere;
+          setCommentsPanel(true);
+          renderComposerAnchor();
+          syncDraftBox();
+          $('comment-input').focus();
+        };
         if (isSkillsMode()) {
           if (!isSkillsEditable()) {
             sendToIframe({ type: 've-comment:draft-box', selector: '' });
             notify('Unlock Skill Editing to comment or dispatch changes.');
             return;
           }
-          commentAnchor = event.data.where || { kind: 'page' };
-          setCommentsPanel(true);
-          renderComposerAnchor();
-          sendToIframe({ type: 've-comment:draft-box', selector: commentAnchor.selector || '' });
-          $('comment-input').focus();
+          applyPickedWhere();
           return;
         }
-        const openDraft = () => {
-          commentAnchor = event.data.where || { kind: 'page' };
-          setCommentsPanel(true);
-          renderComposerAnchor();
-          sendToIframe({ type: 've-comment:draft-box', selector: commentAnchor.selector || '' });
-          $('comment-input').focus();
-        };
-        if (canEdit()) openDraft();
-        else requireAdmin(openDraft);
+        if (canEdit()) applyPickedWhere();
+        else requireAdmin(applyPickedWhere);
       } else if (event.data.type === 've-comment:select' && hasActiveTarget()) {
         flashThreadId = String(event.data.id || '');
         clearTimeout(flashTimer);
@@ -6578,6 +7051,7 @@
         }
       } else if (event.data.type === 've-wiki:hover') {
         const filename = typeof event.data.filename === 'string' ? event.data.filename : '';
+        const anchor = typeof event.data.anchor === 'string' ? event.data.anchor : '';
         if (!filename || !event.data.rect) {
           hideWikiPopover();
           return;
@@ -6599,18 +7073,31 @@
           top: fr.top + r.top,
           right: fr.left + r.right,
           bottom: fr.top + r.bottom,
-        });
+        }, anchor);
       } else if (event.data.type === 've-wiki:navigate') {
         hideWikiPopover();
+        const anchor = typeof event.data.anchor === 'string' ? event.data.anchor.trim() : '';
         if (isSkillsMode()) {
           const exp = (skillsData?.explainers || []).find(item => item.id === event.data.filename);
-          if (exp) selectSkillExplainer(exp, true);
+          if (exp) {
+            if (exp.id === selectedSkillId) {
+              if (anchor) sendToIframe({ type: 've-wiki:focus', anchor });
+            } else {
+              pendingWikiAnchor = anchor ? { filename: exp.id, anchor } : null;
+              selectSkillExplainer(exp, true);
+            }
+          }
           return;
         }
         const target = pages.find(item => item.filename === event.data.filename);
         if (target) {
-          revealPage(target);
-          renderList();
+          if (target.filename === selected?.filename) {
+            if (anchor) sendToIframe({ type: 've-wiki:focus', anchor });
+          } else {
+            pendingWikiAnchor = anchor ? { filename: target.filename, anchor } : null;
+            revealPage(target);
+            renderList();
+          }
         }
       } else if (event.data.type === 've-wiki:escape') {
         hideWikiPopover();
@@ -7279,8 +7766,7 @@
       $('pick-element').hidden = false;
       if (prevId !== exp.id) {
         clearCommentAnchor();
-        openReplyBoxId = null;
-        openEditBoxId = null;
+        resetReplyEditState();
         setPickMode(false);
       }
       updateControls();
@@ -7380,6 +7866,7 @@
       closeContextMenu();
       clearPreview();
       $('library').classList.add('skills-mode');
+      syncResizers();
       $('library-search-wrap').hidden = true;
       $('library-folder-location').hidden = true;
       $('list').hidden = true;
@@ -7398,6 +7885,7 @@
       workspaceMode = 'library';
       lastRenderedSkillKey = '';
       $('library').classList.remove('skills-mode');
+      syncResizers();
       $('library-search-wrap').hidden = false;
       $('library-folder-location').hidden = false;
       $('list').hidden = false;
@@ -7441,8 +7929,8 @@
         if (!skillsData.editEnabled) {
           setPickMode(false);
           clearCommentAnchor();
-          openReplyBoxId = null;
-          openEditBoxId = null;
+          resetReplyEditState();
+          syncDraftBox();
         }
         renderSkillsLockCard();
         renderSkillsTemplatesList();
@@ -7970,6 +8458,7 @@
       $('skills-history-error').textContent = '';
     });
 
+    initPaneResizers();
     applyTheme(currentThemeMode(), false);
     applyNavigation();
     renderList();

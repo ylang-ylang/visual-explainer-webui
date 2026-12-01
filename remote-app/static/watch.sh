@@ -10,6 +10,7 @@ EVENTS="${VE_EVENTS:-}"
 WATCH_PATH="${VE_PATH:-}"
 EXPLAINER="${VE_EXPLAINER:-}"
 CLIENT="${VE_CLIENT:-agent}"
+SKILLS_REV="${VE_SKILLS_REV:-}"
 TIMEOUT="${VE_TIMEOUT:-300}"
 MAX_IDLE_SEC="${VE_MAX_IDLE_SEC:-0}"
 MODE="${VE_MODE:-once}"
@@ -27,6 +28,7 @@ Options:
   --path <relpath>      Filter to one page path (or VE_PATH; omitted = entire folder)
   --explainer <id>      Filter to one skill explainer (or VE_EXPLAINER)
   --client <name>       Client label shown in WebUI (default: agent)
+  --skills-rev <rev>    Known skills revision from /bundle (or VE_SKILLS_REV)
   --timeout <sec>       Long-poll chunk duration in seconds, 1-3600 (default: 300)
   --max-idle-sec <sec>  Max idle wait seconds; 0 = follow key lifetime (default: 0)
   --mode once|stream    once = exit 0 with 1 JSON event; stream = continuous NDJSON
@@ -117,6 +119,8 @@ while [ $# -gt 0 ]; do
     --explainer=*)  EXPLAINER="${1#--explainer=}"; shift ;;
     --client)       [ $# -ge 2 ] || die_err "Missing value for --client"; CLIENT="$2"; shift 2 ;;
     --client=*)     CLIENT="${1#--client=}"; shift ;;
+    --skills-rev)   [ $# -ge 2 ] || die_err "Missing value for --skills-rev"; SKILLS_REV="$2"; shift 2 ;;
+    --skills-rev=*) SKILLS_REV="${1#--skills-rev=}"; shift ;;
     --timeout)      [ $# -ge 2 ] || die_err "Missing value for --timeout"; TIMEOUT="$2"; shift 2 ;;
     --timeout=*)    TIMEOUT="${1#--timeout=}"; shift ;;
     --max-idle-sec) [ $# -ge 2 ] || die_err "Missing value for --max-idle-sec"; MAX_IDLE_SEC="$2"; shift 2 ;;
@@ -154,6 +158,7 @@ reject_newlines "events" "$EVENTS"
 reject_newlines "path" "$WATCH_PATH"
 reject_newlines "explainer" "$EXPLAINER"
 reject_newlines "client" "$CLIENT"
+reject_newlines "skills-rev" "$SKILLS_REV"
 
 CLEANED_UP=0
 CHILD_PID=""
@@ -246,6 +251,7 @@ umask "$OLD_UMASK"
 
 AUTH_ESC=$(curl_escape "$VE_KEY")
 CLIENT_ESC=$(curl_escape "$CLIENT")
+SKILLS_REV_ESC=$(curl_escape "$SKILLS_REV")
 EVENTS_ESC=$(curl_escape "$EVENTS")
 PATH_ESC=$(curl_escape "$WATCH_PATH")
 EXPLAINER_ESC=$(curl_escape "$EXPLAINER")
@@ -266,6 +272,9 @@ build_curl_cfg() {
   fi
   if [ -n "$CLIENT_ESC" ]; then
     _cfg="${_cfg}${NL}data-urlencode = \"client=${CLIENT_ESC}\""
+  fi
+  if [ -n "$SKILLS_REV_ESC" ]; then
+    _cfg="${_cfg}${NL}data-urlencode = \"skillsRev=${SKILLS_REV_ESC}\""
   fi
   if [ -n "$EVENTS_ESC" ]; then
     _cfg="${_cfg}${NL}data-urlencode = \"events=${EVENTS_ESC}\""

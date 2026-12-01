@@ -93,7 +93,7 @@ const systemHtml = `<!doctype html>
       </div>
       <figcaption>Click stacked nodes or inline diagram portals to drill down into subsystem internals.</figcaption>
     </figure>
-    <p>All external traffic enters through <span id="chip-gateway" data-ve-child="api-gateway">API Gateway</span> before reaching <span id="chip-orders" data-ve-child="order-engine">Order Engine</span> for transactional settlement.</p>
+    <p>All external traffic enters through <span id="chip-gateway" data-ve-child="api-gateway">API Gateway</span> (<span id="chip-gateway-jwt" data-ve-link="api-gateway#jwt">JWT Verifier</span>) before reaching <span id="chip-orders" data-ve-child="order-engine">Order Engine</span> and <span id="chip-self-wal" data-ve-link="#node-wal">WAL Log</span> for transactional settlement.</p>
   </main>
 </body>
 </html>`;
@@ -117,14 +117,14 @@ const gatewayHtml = `<!doctype html>
     <figure>
       <ve-flow label="Ingress flow from TLS termination through JWT check and Redis rate limiting.">
         <ve-node id="tls" at="1 1" key>TLS Edge</ve-node>
-        <ve-node id="jwt" at="2 1">JWT Verifier</ve-node>
+        <ve-node id="jwt" at="2 1" data-ref="jwt">JWT Verifier</ve-node>
         <ve-node id="quota" at="3 1">Token Bucket</ve-node>
         <ve-edge from="tls" to="jwt" label="mTLS"/>
         <ve-edge from="jwt" to="quota" label="claims" hot/>
       </ve-flow>
       <figcaption>Every request passes JWT verification before hitting the atomic Redis token-bucket limiter.</figcaption>
     </figure>
-    <p>Quota accounting is detailed in <span id="chip-bucket" data-ve-child="token-bucket">Token Bucket</span>.</p>
+    <p>Quota accounting is detailed in <span id="chip-bucket" data-ve-child="token-bucket">Token Bucket</span>. Jump back to <span id="chip-back-gw" data-ve-link="../system#node-gateway">System Gateway</span>.</p>
   </main>
 </body>
 </html>`;
@@ -364,6 +364,77 @@ try {
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => document.getElementById('page-title')?.textContent === 'System Architecture');
 
+    // Bidirectional entity deep-linking (data-ve-link="<page>#<id>", reverse parent, and same-page "#<id>")!
+    await frame.locator('#chip-gateway-jwt.ve-drill-chip').waitFor();
+    await frame.locator('#chip-gateway-jwt').hover();
+    await page.locator('#wiki-popover').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#wiki-popover-anchor').isVisible(), true, 'Deep-link popover must show #anchor line');
+    assert.equal((await page.locator('#wiki-popover-anchor').innerText()).trim(), '↳ #jwt');
+    await frame.locator('#chip-gateway-jwt').click();
+    await page.waitForFunction(() => document.getElementById('page-title')?.textContent === 'API Gateway');
+    await page.waitForFunction(() => !document.querySelector('#preview').hidden);
+    await frame.locator('.ve-wiki-focus-box:not([hidden])').waitFor({ timeout: 5000 });
+
+    // Reverse deep-link back to parent entity (#node-gateway on System Architecture)!
+    await frame.locator('#chip-back-gw.ve-drill-chip').waitFor();
+    await frame.locator('#chip-back-gw').click();
+    await page.waitForFunction(() => document.getElementById('page-title')?.textContent === 'System Architecture');
+    await page.waitForFunction(() => !document.querySelector('#preview').hidden);
+    await frame.locator('.ve-wiki-focus-box:not([hidden])').waitFor({ timeout: 5000 });
+
+    // Same-page deep-link (#node-wal) focuses without reloading page!
+    await frame.locator('#chip-self-wal.ve-drill-chip').click();
+    await frame.locator('.ve-wiki-focus-box:not([hidden])').waitFor({ timeout: 5000 });
+
+    // Page right-click -> New folder creates subfolder inside <stem>/ and stays visible under Wiki branch!
+    await page.locator(`.report[data-filename="${orders.page.filename}"]`).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
+    await page.waitForSelector('#edit-dialog[open]');
+    assert.equal(await page.locator('#edit-title').innerText(), 'New folder');
+    assert.equal(await page.locator('#edit-name').inputValue(), '', 'New folder name input must start empty');
+    assert.ok((await page.locator('#edit-hint').innerText()).includes('system/order-engine'));
+    await page.locator('#edit-name').fill('notes');
+    await page.locator('#edit-submit').click();
+    await page.locator('#edit-dialog').waitFor({ state: 'hidden' });
+    await settled();
+    assert.equal(await page.locator(`.folder[data-entity-id="${archId}"][data-path="system/order-engine/notes"]`).count(), 1, 'New folder under page must render inside page Wiki branch');
+    // Deleting the empty subfolder cleans up cleanly
+    await api(`/api/entities/${archId}/folders?path=${encodeURIComponent('system/order-engine/notes')}`, { method: 'DELETE', status: 204 });
+    await page.evaluate(() => loadPages(true));
+    await settled();
+
+    // Resizable left & right panes (drag + localStorage persistence + double-click reset)!
+    const railHandle = page.locator('#rail-resizer');
+    await railHandle.waitFor({ state: 'visible' });
+    const railBox = await railHandle.boundingBox();
+    const initialRailW = Math.round((await page.locator('#library').boundingBox()).width);
+    assert.ok(Math.abs(initialRailW - 264) <= 2, `Expected default rail width ~264, got ${initialRailW}`);
+    await page.mouse.move(railBox.x + railBox.width / 2, railBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(railBox.x + railBox.width / 2 + 80, railBox.y + 120, { steps: 8 });
+    await page.mouse.up();
+    const resizedRailW = Math.round((await page.locator('#library').boundingBox()).width);
+    assert.ok(resizedRailW >= 330 && resizedRailW <= 360, `Expected resized rail width ~344, got ${resizedRailW}`);
+    assert.equal(await page.evaluate(() => localStorage.getItem('ve_rail_width')), String(resizedRailW));
+    await railHandle.dblclick();
+    assert.equal(Math.round((await page.locator('#library').boundingBox()).width), 264, 'Double-click must reset rail width to default');
+
+    await page.click('#comments-toggle');
+    await page.waitForSelector('#comments-panel:not([hidden])');
+    const commentsHandle = page.locator('#comments-resizer');
+    await commentsHandle.waitFor({ state: 'visible' });
+    const cBox = await commentsHandle.boundingBox();
+    await page.mouse.move(cBox.x + cBox.width / 2, cBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(cBox.x + cBox.width / 2 - 72, cBox.y + 120, { steps: 8 });
+    await page.mouse.up();
+    const resizedCommentsW = Math.round((await page.locator('#comments-panel').boundingBox()).width);
+    assert.ok(resizedCommentsW >= 445 && resizedCommentsW <= 475, `Expected resized comments width ~460, got ${resizedCommentsW}`);
+    assert.equal(await page.evaluate(() => localStorage.getItem('ve_comments_width')), String(resizedCommentsW));
+    await commentsHandle.dblclick();
+    assert.equal(Math.round((await page.locator('#comments-panel').boundingBox()).width), 388, 'Double-click must reset comments width to default');
+    await page.click('#comments-close');
+
     // Verify viewer session can also read thumbnails (viewer cookie).
     const access = createHmac('sha256', token).update('viewer-access').digest('hex');
     const vCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -487,6 +558,16 @@ try {
     assert.equal(treeAfterLeafDrag.pages.find(p => p.filename === step1.page.filename)?.path, 'dgl-entity/step-1.html');
     assert.equal(treeAfterLeafDrag.pages.find(p => p.filename === step2.page.filename)?.path, 'dgl-entity/step-2.html');
     assert.ok(!treeAfterLeafDrag.folders.some(f => f.entityId === archId && f.path === 'dgl-workflow'), 'Emptied paired dir must be pruned in catalog');
+
+    // Verify latest-first folder sorting: after publishing new pages in Architecture (newer than Other), Architecture appears FIRST; then touching a page in Other moves Other FIRST!
+    const topFoldersArchFirst = await page.locator('#list > details.folder').evaluateAll(els => els.map(el => el.dataset.entityId));
+    assert.equal(topFoldersArchFirst[0], archId, `Expected recently updated Architecture first, got ${JSON.stringify(topFoldersArchFirst)}`);
+    await new Promise(r => setTimeout(r, 1100));
+    await api(fileRoute(otherId, 'fresh-other.html'), { method: 'PUT', raw: bucketHtml.replaceAll('Token Bucket', 'Fresh Other'), status: 201 });
+    await page.evaluate(() => loadPages(true));
+    await settled();
+    const topFoldersOtherFirst = await page.locator('#list > details.folder').evaluateAll(els => els.map(el => el.dataset.entityId));
+    assert.equal(topFoldersOtherFirst[0], otherId, `Expected newly updated Other folder first, got ${JSON.stringify(topFoldersOtherFirst)}`);
 
     assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join('; ')}`);
     await writeFile(checkpoint, JSON.stringify({

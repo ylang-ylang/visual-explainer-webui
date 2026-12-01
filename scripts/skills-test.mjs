@@ -279,6 +279,30 @@ test('skills.mjs enforces strict SHA-256 hash binding, tracks affectedExplainers
   const v2Diff = await skills.versionDiff('v2');
   assert.equal(v2Diff.label, 'v2');
   assert.ok(v2Diff.diff.includes('+Line 6: custom team rule'));
+
+  // skillsRevision() & changesSince() incremental diff contract
+  const curRev = skills.skillsRevision();
+  assert.match(curRev, /^v\d+-[0-9a-f]{8}$/, `Expected vN-<8hex> skillsRev, got ${curRev}`);
+  const upToDate = await skills.changesSince(curRev);
+  assert.equal(upToDate.upToDate, true);
+  assert.equal(upToDate.skillsRev, curRev);
+  assert.deepEqual(upToDate.changedDocs, []);
+  assert.equal(upToDate.diff, '');
+
+  const revBeforeChange = curRev;
+  await skills.updateDoc('references/kit.md', docs['references/kit.md'] + '\nCustom incremental sync note.\n', { note: 'Test changesSince' });
+  const revAfterChange = skills.skillsRevision();
+  assert.notEqual(revAfterChange, revBeforeChange);
+  const delta = await skills.changesSince(revBeforeChange);
+  assert.equal(delta.upToDate, false);
+  assert.equal(delta.skillsRev, revAfterChange);
+  assert.deepEqual(delta.changedDocs, ['references/kit.md']);
+  assert.ok(delta.diff.includes('+Custom incremental sync note.'));
+
+  const unknown = await skills.changesSince('v0-deadbeef');
+  assert.equal(unknown.upToDate, false);
+  assert.equal(unknown.resetRequired, true);
+  assert.equal(unknown.skillsRev, revAfterChange);
 }));
 
 test('skills.mjs performs real 3-way merge on upstream upgrades (fast-forward, clean merge, conflict preserving active, and conflict resolution)', () => withTempDir(async dir => {

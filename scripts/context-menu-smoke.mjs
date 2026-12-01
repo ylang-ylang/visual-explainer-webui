@@ -180,12 +180,12 @@ try {
   assert.equal(await page.locator('#open').count(), 0);
   assert.equal(await page.locator('#fullscreen').isDisabled(), false);
   await page.locator('#fullscreen').click();
-  await page.waitForFunction(() => document.fullscreenElement === document.documentElement);
+  await page.waitForFunction(() => document.fullscreenElement === document.documentElement && document.querySelector('#fullscreen')?.getAttribute('aria-pressed') === 'true');
   assert.equal(await page.locator('#fullscreen').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('#fullscreen').getAttribute('aria-label'), 'Exit fullscreen');
   assert.equal(await page.locator('#library').isVisible(), true);
   await page.locator('#fullscreen').click();
-  await page.waitForFunction(() => !document.fullscreenElement);
+  await page.waitForFunction(() => !document.fullscreenElement && document.querySelector('#fullscreen')?.getAttribute('aria-pressed') === 'false');
   assert.equal(await page.locator('#fullscreen').getAttribute('aria-pressed'), 'false');
   assert.equal(await page.locator('#fullscreen').getAttribute('aria-label'), 'Fullscreen');
   await action(report(first), 'Version history');

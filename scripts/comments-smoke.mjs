@@ -58,7 +58,17 @@ const kitV1 = `<!doctype html>
     <section id="sec-flow">
       <h2>数据流设计</h2>
       <p id="p-latency">当前请求延迟统计为 P95 120ms，需要核对真实指标。</p>
-      <figure id="fig-arch"><div class="ve-n" id="node-gateway" data-ref="Gateway">API Gateway</div><div class="ve-n" id="node-worker" data-ref="WorkerPool">Worker Pool</div></figure>
+      <figure id="fig-arch">
+        <div class="ve-n" id="node-gateway" data-ref="Gateway">API Gateway</div>
+        <div class="ve-n" id="node-worker" data-ref="WorkerPool">Worker Pool</div>
+        <svg viewBox="0 0 260 80" width="260" height="80" role="img" aria-label="Storage SVG">
+          <g class="ve-n" id="svg-cos" data-ref="COSBucket">
+            <rect id="svg-cos-rect" x="10" y="10" width="220" height="58" rx="6" fill="#eef4ff" stroke="#3b68c4" stroke-width="1.5"/>
+            <text x="120" y="36" text-anchor="middle" font-size="14" fill="#182233">COS Bucket</text>
+            <text x="120" y="54" text-anchor="middle" font-size="12" fill="#4b5a73">Object Store</text>
+          </g>
+        </svg>
+      </figure>
       <p id="p-decision">Pending decision: switch write-ahead log to async batch flush or stay sync.</p>
     </section>
   </main>
@@ -209,16 +219,18 @@ try {
   assert.equal(await frame.locator('.ve-raft-sel').textContent(), 'Comment');
   assert.equal(await frame.locator('.ve-sel, .ve-bar, .ve-pop').count(), 0, 'Upstream Ask/Comment/Copy-reply UI must be suppressed');
 
-  // Click floating "Comment" button -> composer opens with quote anchor & draft box -> submit comment
+  // Click floating "Comment" button -> composer opens with compact "Selected area" chip (NO verbose quote text!) & draft box -> submit comment
   await frame.locator('.ve-raft-sel').click();
   await page.waitForSelector('#comments-panel:not([hidden])');
-  assert.ok((await page.locator('#comment-anchor-quote').textContent()).includes('P99 185ms'));
+  await page.waitForSelector('#comment-anchor-box:not([hidden])', { timeout: 5000 });
+  assert.equal((await page.locator('#comment-anchor-box-label').textContent()).trim(), 'Selected area', 'Composer chip must stay compact without verbose quote text');
+  assert.equal(await page.locator('#comment-anchor-quote').isVisible(), false, 'Composer must never display verbose selected quote block');
   await frame.locator('.ve-raft-draft-box:not([hidden])').waitFor({ timeout: 5000 });
   await page.fill('#comment-input', 'Please also show P50 comparison.');
   await page.click('#comment-submit');
   await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '2');
 
-  // Pick Element mode -> hover/click #node-gateway -> shows visual box & element label (no selector text clutter) -> submit
+  // Pick Element mode -> hover/click #node-gateway -> compact "Selected area" chip -> submit
   await page.click('#pick-element');
   await page.waitForFunction(() => document.querySelector('#pick-element')?.getAttribute('aria-pressed') === 'true');
   await frame.locator('body.ve-raft-picking').waitFor({ timeout: 5000 });
@@ -226,17 +238,75 @@ try {
   assert.equal(await frame.locator('.ve-raft-pick-tag').count(), 0, 'Pick mode must use a visual box, not selector text tooltip');
   await frame.locator('#node-gateway').click();
   await page.waitForSelector('#comment-anchor-box:not([hidden])', { timeout: 5000 });
-  assert.ok((await page.locator('#comment-anchor-box').textContent()).includes('Gateway'), 'Composer anchor chip should display picked element label');
+  assert.equal((await page.locator('#comment-anchor-box-label').textContent()).trim(), 'Selected area');
   await frame.locator('.ve-raft-draft-box:not([hidden])').waitFor({ timeout: 5000 });
   await page.fill('#comment-input', 'Make the gateway block stand out more.');
   await page.click('#comment-submit');
   await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '3');
 
-  // Element-picked comment displays its label anchor pill and focuses diagram element on click
-  const elementAnchorBtn = page.locator('.comment-card .comment-anchor-btn', { hasText: 'Gateway' }).first();
-  await elementAnchorBtn.waitFor({ timeout: 5000 });
-  await elementAnchorBtn.click();
+  // SVG Pick auto-snap: clicking inner <rect id="svg-cos-rect"> snaps up to <g id="svg-cos"> and captures full text label!
+  await page.click('#pick-element');
+  await frame.locator('body.ve-raft-picking').waitFor({ timeout: 5000 });
+  await frame.locator('#svg-cos-rect').hover({ position: { x: 18, y: 12 } });
+  await frame.locator('#svg-cos-rect').click({ position: { x: 18, y: 12 } });
+  await page.waitForSelector('#comment-anchor-box:not([hidden])', { timeout: 5000 });
+  await page.fill('#comment-input', 'Clarify COS lifecycle retention.');
+  await page.click('#comment-submit');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '4');
+  const afterSvgPick = (await req(`/api/pages/${encodeURIComponent(filename)}/comments`)).data.threads;
+  const svgThread = afterSvgPick.find(t => t.body === 'Clarify COS lifecycle retention.');
+  assert.ok(svgThread, 'SVG picked comment must persist');
+  assert.equal(svgThread.where.selector, '#svg-cos', 'SVG <rect> pick must snap up to enclosing <g id="svg-cos">');
+  assert.equal(svgThread.where.tag, 'g');
+  assert.ok((svgThread.where.quote || '').includes('COS Bucket'), `Expected SVG <g> quote to contain COS Bucket, got ${svgThread.where.quote}`);
+
+  // Clean hover-only comment anchors: NO .comment-anchor-btn or .comment-quote-btn anywhere; ONLY compact .comment-locate icon button!
+  assert.equal(await page.locator('.comment-card .comment-anchor-btn, .comment-card .comment-quote-btn').count(), 0, 'Cards must not render verbose anchor/quote blocks');
+  // Latest-first sorting: newest comment (svgThread) is at the very top!
+  assert.equal(await page.locator('.comment-card:not(.resolved)').first().getAttribute('data-thread-id'), svgThread.id, 'Newest comment must appear first');
+
+  const gatewayCard = page.locator('.comment-card', { hasText: 'Make the gateway block stand out more.' }).first();
+  const locateBtn = gatewayCard.locator('> .comment-meta .comment-locate');
+  assert.equal(await locateBtn.count(), 1, 'Anchored thread must show compact locate icon button in header');
+  // Hovering card immediately highlights its diagram box, clicking scrolls/activates it
+  await gatewayCard.hover();
   await frame.locator('.ve-raft-comment-box.is-active').first().waitFor({ timeout: 5000 });
+  await locateBtn.click();
+  await frame.locator('.ve-raft-comment-box.is-active').first().waitFor({ timeout: 5000 });
+
+  // Per-Reply Pick: open Reply box on svgThread -> click Pick -> pick #node-worker -> submit -> verify reply where + locate icon + summary!
+  const svgCard = page.locator(`.comment-card[data-thread-id="${svgThread.id}"]`);
+  await svgCard.locator('> .comment-actions').getByRole('button', { name: 'Reply' }).click();
+  const replyPickBtn = svgCard.locator('.reply-box .box-pick-btn');
+  await replyPickBtn.waitFor({ timeout: 5000 });
+  await replyPickBtn.click();
+  await frame.locator('body.ve-raft-picking').waitFor({ timeout: 5000 });
+  await frame.locator('#node-worker').click();
+  await svgCard.locator('.reply-box .anchor-chip').waitFor({ timeout: 5000 });
+  assert.ok((await svgCard.locator('.reply-box .anchor-chip').textContent()).includes('Selected area'));
+  await svgCard.locator('.reply-box textarea').fill('Cross-check Worker Pool write path too.');
+  await svgCard.locator('.reply-box button[type="submit"]').click();
+  await svgCard.locator('.comment-reply .comment-locate').waitFor({ timeout: 5000 });
+  const afterReplyPick = (await req(`/api/pages/${encodeURIComponent(filename)}/comments`)).data;
+  const svgThreadAfterReply = afterReplyPick.threads.find(t => t.id === svgThread.id);
+  assert.equal(svgThreadAfterReply.replies.length, 1);
+  assert.equal(svgThreadAfterReply.replies[0].where?.selector, '#node-worker', 'Reply must persist picked element anchor');
+  assert.ok(afterReplyPick.summary.includes('    Where: element <div> · "WorkerPool" · selector #node-worker'), `Summary must format reply Where: ${afterReplyPick.summary}`);
+
+  // Per-Edit Pick: click Edit on that reply -> pick #node-gateway -> Save -> verify updated where!
+  const replyItem = svgCard.locator('.comment-reply').first();
+  await replyItem.locator('.comment-reply-head').getByRole('button', { name: 'Edit' }).click();
+  await replyItem.locator('.edit-box .box-pick-btn').click();
+  await frame.locator('body.ve-raft-picking').waitFor({ timeout: 5000 });
+  await frame.locator('#node-gateway').click();
+  await replyItem.locator('.edit-box textarea').fill('Cross-check Gateway & Worker Pool write path.');
+  await replyItem.locator('.edit-box button[type="submit"]').click();
+  await page.waitForFunction((tid) => {
+    const card = document.querySelector(`.comment-card[data-thread-id="${tid}"]`);
+    return card && card.textContent.includes('Gateway & Worker Pool');
+  }, svgThread.id);
+  const afterEditPick = (await req(`/api/pages/${encodeURIComponent(filename)}/comments`)).data.threads.find(t => t.id === svgThread.id);
+  assert.equal(afterEditPick.replies[0].where?.selector, '#node-gateway', 'Edit Pick must update reply anchor');
 
   // Open comments render visual bounding boxes on the diagram, not text descriptions
   await frame.locator('.ve-raft-comment-box').first().waitFor({ timeout: 5000 });
@@ -295,17 +365,17 @@ try {
   assert.ok((await page.locator('#api-payload').inputValue()).includes('/files/raft/architecture.html'));
   await page.click('[data-close="api-dialog"]');
 
-  // Resolve a comment in UI -> moves to folded Resolved list, open badge drops to 2
+  // Resolve a comment in UI -> moves to folded Resolved list, open badge drops to 3
   const firstCard = page.locator('.comment-card:not(.resolved)').first();
   await firstCard.getByRole('button', { name: 'Resolve' }).click();
-  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '2');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '3');
   await page.waitForSelector('.resolved-section > summary');
   assert.ok((await page.locator('.resolved-section > summary').textContent()).includes('Resolved (1)'));
 
-  // Expand Resolved -> click Reopen -> returns to open list (3)
+  // Expand Resolved -> click Reopen -> returns to open list (4)
   await page.locator('.resolved-section > summary').click();
   await page.locator('.resolved-section .comment-card').getByRole('button', { name: 'Reopen' }).click();
-  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '3');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '4');
 
   // Rich Markdown rendering & strict XSS neutralization in top-level comment + Agent reply, plus Edit raw Markdown preservation
   const rawMarkdownComment = [
@@ -327,9 +397,10 @@ try {
   ].join('\n');
   await page.fill('#comment-input', rawMarkdownComment);
   await page.click('#comment-submit');
-  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '4');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '5');
 
-  const mdThreadId = await page.locator('.comment-card').last().getAttribute('data-thread-id');
+  // Latest-first sorting places the newly posted Markdown comment at .first()!
+  const mdThreadId = await page.locator('.comment-card').first().getAttribute('data-thread-id');
   assert.ok(mdThreadId, 'Expected data-thread-id on newly posted Markdown comment');
 
   // Agent posts a rich Markdown reply with XSS attempt
@@ -464,7 +535,7 @@ try {
   // Reopen comments drawer to sync the newly posted Agent comments immediately
   await page.click('#comments-close');
   await page.click('#comments-toggle');
-  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '7');
+  await page.waitForFunction(() => document.querySelector('#comments-badge')?.textContent === '8');
 
   // Diagram renders BOTH Human Cobalt box (.ve-raft-comment-box:not(.is-agent)) AND Agent Amber box (.ve-raft-comment-box.is-agent)
   await frame.locator('.ve-raft-comment-box:not(.is-agent)').first().waitFor({ timeout: 5000 });
@@ -490,13 +561,14 @@ try {
   assert.equal(boxCheck.workerHandleLabel, 'Open AI comment');
   assert.notEqual(boxCheck.workerHandleBg, boxCheck.humanHandleBg, 'Agent Amber handle color must visually differ from Human Cobalt handle color');
 
-  // Clicking Agent box handle opens/flashes the Agent comment card with AI badge and element anchor label
+  // Clicking Agent box handle opens/flashes the Agent comment card with AI badge and compact locate icon (no verbose quote text)
   const agentCard = page.locator(`.comment-card[data-thread-id="${agentBySel.data.thread.id}"]`);
   const flashSeen = page.waitForSelector(`.comment-card[data-thread-id="${agentBySel.data.thread.id}"].flash`, { timeout: 10000 });
   await frame.locator(`.ve-raft-comment-box.is-agent[data-thread-id="${agentBySel.data.thread.id}"] .ve-raft-box-handle`).click();
   await flashSeen;
   assert.equal(await agentCard.locator('.author-role-badge', { hasText: 'AI' }).count(), 1, 'Agent card must display AI badge');
-  assert.equal(await agentCard.locator('.comment-anchor-btn', { hasText: 'WorkerPool' }).count(), 1, 'Agent card must display resolved element anchor label');
+  assert.equal(await agentCard.locator('> .comment-meta .comment-locate').count(), 1, 'Agent card must display compact locate icon button');
+  assert.equal(await agentCard.locator('.comment-anchor-btn, .comment-quote-btn').count(), 0, 'Agent card must not display verbose anchor/quote blocks');
 
   // Verify Auto theme mode follows prefers-color-scheme, plus manual 3-state cycle (auto -> dark -> light -> auto)
   assert.equal(await page.evaluate(() => document.documentElement.dataset.themeMode), 'auto');
@@ -538,7 +610,7 @@ try {
   await viewerPage.click('#comments-toggle');
   await viewerPage.waitForSelector('#comments-panel:not([hidden])');
   assert.equal(await viewerPage.locator('#comment-composer').isVisible(), false);
-  assert.equal(await viewerPage.locator('.comment-card').count(), 7);
+  assert.equal(await viewerPage.locator('.comment-card').count(), 8);
   assert.equal(await viewerPage.locator('.comment-actions').count(), 0);
   await viewerCtx.close();
 

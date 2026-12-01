@@ -129,6 +129,13 @@ export function formatCommentsSummary(threads, page = null, currentVersion = nul
     lines.push(`@${thread.author.name} (${thread.author.role}, ${thread.createdAt}): ${thread.body}`);
     for (const reply of thread.replies) {
       lines.push(`  ↳ [${reply.id}] @${reply.author.name} (${reply.author.role}, ${reply.createdAt}): ${reply.body}`);
+      if (reply.where && reply.where.kind !== 'page') {
+        lines.push(`    Where: ${formatWhere(reply.where)}`);
+        if (reply.where.quote) {
+          const snippet = reply.where.quote.replace(/\s+/g, ' ').slice(0, 160);
+          lines.push(`    Quoted: > ${snippet}${reply.where.quote.length > 160 ? '…' : ''}`);
+        }
+      }
     }
   }
   const openCount = threads.filter(thread => thread.status === 'open').length;
@@ -137,14 +144,22 @@ export function formatCommentsSummary(threads, page = null, currentVersion = nul
   return lines.join('\n');
 }
 
+function cloneWhere(where) {
+  return { ...where, ...(where.headings ? { headings: [...where.headings] } : {}) };
+}
+
 function cloneReply(reply) {
-  return { ...reply, author: { ...reply.author } };
+  return {
+    ...reply,
+    author: { ...reply.author },
+    ...(reply.where ? { where: cloneWhere(reply.where) } : {}),
+  };
 }
 
 function cloneThread(thread) {
   return {
     ...thread,
-    where: { ...thread.where, ...(thread.where.headings ? { headings: [...thread.where.headings] } : {}) },
+    where: cloneWhere(thread.where),
     author: { ...thread.author },
     resolvedBy: thread.resolvedBy ? { ...thread.resolvedBy } : null,
     replies: thread.replies.map(cloneReply),
@@ -157,9 +172,13 @@ function validateAuthor(author) {
 }
 
 function validateReply(reply) {
-  return object(reply) && typeof reply.id === 'string' && /^c_\d+$/.test(reply.id) &&
+  if (!(object(reply) && typeof reply.id === 'string' && /^c_\d+$/.test(reply.id) &&
     validateAuthor(reply.author) && typeof reply.body === 'string' && reply.body.length > 0 &&
-    timestamp(reply.createdAt) && timestamp(reply.updatedAt);
+    timestamp(reply.createdAt) && timestamp(reply.updatedAt))) return false;
+  if (reply.where !== undefined) {
+    try { normalizeWhere(reply.where); } catch { return false; }
+  }
+  return true;
 }
 
 function validateThread(thread, validateKey = pageFilename) {
@@ -282,13 +301,21 @@ export async function createComments(outputDir, { storeFile = '.comments.json', 
       await persist([...threads, thread], nextId + 1);
       return { thread: cloneThread(thread), counts: countsFor(filename) };
     },
-    async reply({ filename = null, threadId, author, body }) {
+    async reply({ filename = null, threadId, author, body, where }) {
       if (filename !== null && filename !== undefined) validateKey(filename);
       const existing = findThread(threadId, filename ?? null);
       const targetKey = existing.filename;
       const cleanBody = cleanText(body, 'body', MAX_BODY, true);
+      const cleanWhere = (where !== undefined && where !== null) ? normalizeWhere(where) : null;
       const now = new Date().toISOString();
-      const reply = { id: `c_${nextId}`, author: { ...author }, body: cleanBody, createdAt: now, updatedAt: now };
+      const reply = {
+        id: `c_${nextId}`,
+        author: { ...author },
+        body: cleanBody,
+        ...(cleanWhere && cleanWhere.kind !== 'page' ? { where: cleanWhere } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
       const reopened = existing.status === 'resolved';
       const updated = {
         ...existing,
@@ -345,23 +372,40 @@ export async function createComments(outputDir, { storeFile = '.comments.json', 
       await persist(threads.map(entry => entry === existing ? updated : entry), nextId);
       return { thread: cloneThread(updated), changed: true, counts: countsFor(targetKey) };
     },
-    async edit({ filename = null, commentId, body }) {
+    async edit({ filename = null, commentId, body, where }) {
       if (filename !== null && filename !== undefined) validateKey(filename);
       if (typeof commentId !== 'string' || !/^c_\d+$/.test(commentId)) throw new ApiError(400, 'Invalid comment id');
       const cleanBody = cleanText(body, 'body', MAX_BODY, true);
+      const hasWhere = where !== undefined;
+      const cleanWhere = hasWhere ? (where === null ? { kind: 'page' } : normalizeWhere(where)) : null;
       const now = new Date().toISOString();
       let updatedThread = null;
       const nextThreads = threads.map(entry => {
         if (filename !== null && filename !== undefined && entry.filename !== filename) return entry;
         if (entry.id === commentId) {
-          updatedThread = { ...entry, body: cleanBody, updatedAt: now };
+          updatedThread = {
+            ...entry,
+            body: cleanBody,
+            ...(hasWhere ? { where: cleanWhere } : {}),
+            updatedAt: now,
+          };
           return updatedThread;
         }
         if (entry.replies.some(reply => reply.id === commentId)) {
           updatedThread = {
             ...entry,
             updatedAt: now,
-            replies: entry.replies.map(reply => reply.id === commentId ? { ...reply, body: cleanBody, updatedAt: now } : reply),
+            replies: entry.replies.map(reply => {
+              if (reply.id !== commentId) return reply;
+              if (!hasWhere) return { ...reply, body: cleanBody, updatedAt: now };
+              const { where: _prevWhere, ...rest } = reply;
+              return {
+                ...rest,
+                body: cleanBody,
+                ...(cleanWhere.kind !== 'page' ? { where: cleanWhere } : {}),
+                updatedAt: now,
+              };
+            }),
           };
           return updatedThread;
         }

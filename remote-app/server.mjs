@@ -234,10 +234,29 @@ function headingTrail(el){
   }
   return stack.map(x=>x.text);
 }
+function textOf(el){
+  if(!el)return '';
+  if(typeof SVGElement!=='undefined'&&el instanceof SVGElement){
+    const texts=$$('text',el).filter(t=>!isBridge(t)).map(t=>clean(t.textContent)).filter(Boolean);
+    if(texts.length)return texts.join(' · ');
+  }
+  return clean(el.textContent);
+}
 function labelOf(el){
   if(!el)return '';
   const direct=clean(el.getAttribute?.('aria-label')||el.getAttribute?.('data-label')||el.getAttribute?.('data-ref')||el.querySelector?.('h1,h2,h3,h4,figcaption,title')?.textContent);
-  return (direct||clean(el.textContent)).slice(0,120);
+  return (direct||textOf(el)).slice(0,120);
+}
+const SVG_LEAF_TAGS=new Set(['rect','polygon','path','circle','ellipse','line','polyline','text','tspan','use']);
+function snapPickTarget(raw){
+  if(!raw||raw.nodeType!==1)return raw;
+  const local=(raw.localName||raw.tagName||'').toLowerCase();
+  if(!SVG_LEAF_TAGS.has(local))return raw;
+  const snapped=raw.closest?.('g.ve-n, g[data-ve-link], g[data-ve-child], g[data-ref], g[id]');
+  if(snapped&&!isBridge(snapped))return snapped;
+  const parent=raw.parentElement;
+  if(parent&&(parent.localName||parent.tagName||'').toLowerCase()==='g'&&!isBridge(parent))return parent;
+  return raw;
 }
 let picking=false,threads=[],api=null,activeTheme=null,activeThemeMode='auto',draftSelector='',hoveredId='',wikiPages=[],wikiCurrent={filename:'',path:'',stem:'',dir:''};
 function applyThemeToDoc(theme,mode='auto'){
@@ -280,6 +299,9 @@ window.addEventListener('message',e=>{
     wikiPages=Array.isArray(e.data.pages)?e.data.pages:[];
     wikiCurrent=e.data.current&&typeof e.data.current==='object'?e.data.current:{filename:'',path:'',stem:'',dir:''};
     api?.syncWikiLinks();
+  }
+  else if(e.data.type==='ve-wiki:focus'){
+    api?.focusWikiAnchor(e.data.anchor);
   }
 });
 function init(){
@@ -330,6 +352,8 @@ function init(){
     '.ve-drill-badge{position:fixed !important;margin:0 !important;pointer-events:auto;display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 6px;border-radius:5px;border:1px solid rgba(36,88,214,.38);background:rgba(244,247,255,.94);color:#1f4ec2;font:600 10.5px/1 ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;box-shadow:0 1px 3px rgba(15,23,42,.10);cursor:pointer;white-space:nowrap;transition:background 140ms ease,color 140ms ease,border-color 140ms ease;}',
     '.ve-drill-badge:hover,.ve-drill-badge.is-hovered{background:#2458d6;border-color:#2458d6;color:#fff;}',
     '.ve-drill-badge svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1.4;flex:none;}',
+    '.ve-wiki-focus-box{position:fixed !important;margin:0 !important;padding:0 !important;box-sizing:border-box !important;z-index:2147483639;pointer-events:none;border:2px solid #2458d6;background:rgba(36,88,214,.11);border-radius:7px;box-shadow:0 0 0 4px rgba(36,88,214,.20);opacity:1;transition:opacity 420ms ease;}',
+    '.ve-wiki-focus-box.is-fading{opacity:0;}',
     ':root[data-theme="dark"] .ve-drill-node > rect:first-of-type,:root[data-theme="dark"] .ve-drill-node > polygon:first-of-type{stroke:rgba(110,160,255,.54);filter:drop-shadow(4px 4px 0 rgba(110,160,255,.22)) drop-shadow(0 2px 5px rgba(0,0,0,.45));}',
     ':root[data-theme="dark"] .ve-drill-node:hover > rect:first-of-type,:root[data-theme="dark"] .ve-drill-node:focus-visible > rect:first-of-type,:root[data-theme="dark"] .ve-drill-node.is-drill-hover > rect:first-of-type{stroke:#6ea0ff;filter:drop-shadow(5px 5px 0 rgba(110,160,255,.32)) drop-shadow(0 8px 18px rgba(0,0,0,.55));}',
     ':root[data-theme="dark"] .ve-drill-card{border-color:rgba(110,160,255,.50) !important;box-shadow:4px 4px 0 0 rgba(110,160,255,.14),4px 4px 0 1px rgba(110,160,255,.30) !important;}',
@@ -338,6 +362,7 @@ function init(){
     ':root[data-theme="dark"] .ve-drill-chip:hover,:root[data-theme="dark"] .ve-drill-chip:focus-visible{background:rgba(110,160,255,.22);border-color:#6ea0ff;color:#b4d0ff !important;}',
     ':root[data-theme="dark"] .ve-drill-badge{background:rgba(24,32,48,.94);border-color:rgba(110,160,255,.46);color:#8bb4ff;}',
     ':root[data-theme="dark"] .ve-drill-badge:hover,:root[data-theme="dark"] .ve-drill-badge.is-hovered{background:#6ea0ff;border-color:#6ea0ff;color:#0f1218;}',
+    ':root[data-theme="dark"] .ve-wiki-focus-box{border-color:#6ea0ff;background:rgba(110,160,255,.15);box-shadow:0 0 0 4px rgba(110,160,255,.24);}',
     '@media(prefers-color-scheme:dark){',
     ':root:not([data-theme="light"]) .ve-raft-sel{border-color:#8fb6ff;background:#6ea0ff;color:#0f1218;box-shadow:0 10px 24px rgba(0,0,0,.45);}',
     ':root:not([data-theme="light"]) .ve-raft-sel:hover{background:#8fb6ff;}',
@@ -357,11 +382,13 @@ function init(){
     ':root:not([data-theme="light"]) .ve-drill-card{border-color:rgba(110,160,255,.50) !important;box-shadow:4px 4px 0 0 rgba(110,160,255,.14),4px 4px 0 1px rgba(110,160,255,.30) !important;}',
     ':root:not([data-theme="light"]) .ve-drill-chip{background:rgba(110,160,255,.12);border-color:rgba(110,160,255,.32);color:#8eb7ff !important;}',
     ':root:not([data-theme="light"]) .ve-drill-badge{background:rgba(24,32,48,.94);border-color:rgba(110,160,255,.46);color:#8bb4ff;}',
+    ':root:not([data-theme="light"]) .ve-wiki-focus-box{border-color:#6ea0ff;background:rgba(110,160,255,.15);box-shadow:0 0 0 4px rgba(110,160,255,.24);}',
     '}',
     '@media print{[data-ve-bridge-ui]{display:none !important;}}'
   ].join('')));
   let selBtn=null,selRange=null,selTimer=null,hovered=null,draftEl=null,lastPtr=null;
   let tracked=[],wikiTracked=[],rafId=0,animUntil=0,animRaf=0,activeDrill=null;
+  let wikiFocusEl=null,wikiFocusFadeTimer=0,wikiFocusHideTimer=0;
   const drillBound=new WeakSet();
   const drillMeta=new WeakMap();
   const pickBanner=h('div',{class:'ve-raft-pick-banner','data-ve-bridge-ui':'',hidden:true},h('span',{class:'ve-raft-pick-dot'}),'Click any element to comment · Esc to cancel');
@@ -370,29 +397,62 @@ function init(){
   const wikiHost=h('div',{'data-ve-bridge-ui':''});
   const draftBox=h('div',{class:'ve-raft-draft-box','data-ve-bridge-ui':'',hidden:true});
   const pickBox=h('div',{class:'ve-raft-pick-box','data-ve-bridge-ui':'',hidden:true});
-  overlay.append(boxesHost,wikiHost,draftBox,pickBox);
+  const wikiFocusBox=h('div',{class:'ve-wiki-focus-box','data-ve-bridge-ui':'',hidden:true});
+  overlay.append(boxesHost,wikiHost,draftBox,pickBox,wikiFocusBox);
   (document.documentElement||document.body).append(overlay,pickBanner);
   const clearSelBtn=()=>{selBtn?.remove();selBtn=null;selRange=null;};
   const normWiki=s=>String(s||'').trim().replace(/^\\.?\\//,'').replace(/\\.html?$/i,'');
+  function parseWikiLink(raw){
+    const s=String(raw||'').trim();
+    const hashIdx=s.indexOf('#');
+    if(hashIdx>=0)return {targetPath:s.slice(0,hashIdx).trim(),anchorId:s.slice(hashIdx+1).trim()};
+    return {targetPath:s,anchorId:''};
+  }
+  function resolveRelativePath(baseDir,rel){
+    const baseParts=normWiki(baseDir).split('/').filter(Boolean);
+    for(const seg of String(rel||'').split('/')){
+      if(!seg||seg==='.')continue;
+      if(seg==='..')baseParts.pop();
+      else baseParts.push(seg);
+    }
+    return normWiki(baseParts.join('/'));
+  }
   function resolveWikiTarget(raw){
-    const t=normWiki(raw);
-    if(!t||!wikiPages.length)return null;
+    const rawTrim=String(raw||'').trim();
+    if(!rawTrim){
+      const selfPage=wikiPages.find(p=>p.filename===wikiCurrent.filename);
+      if(selfPage)return selfPage;
+      if(wikiCurrent.filename)return {filename:wikiCurrent.filename,path:wikiCurrent.path||'',stem:wikiCurrent.stem||'',title:document.title||wikiCurrent.stem||wikiCurrent.filename,summary:'',childCount:0,thumbUrl:null};
+      return null;
+    }
+    if(!wikiPages.length)return null;
+    const isParentRel=rawTrim.startsWith('../');
+    const t=isParentRel?resolveRelativePath(wikiCurrent.dir||'',rawTrim):normWiki(rawTrim);
+    if(!t)return null;
     const match=pred=>wikiPages.find(pred)||null;
     const lower=t.toLowerCase();
     const curStem=normWiki(wikiCurrent.stem||wikiCurrent.path);
     const curDir=normWiki(wikiCurrent.dir);
-    if(curStem){
+    if(!isParentRel&&curStem){
       const direct=curStem+'/'+t;
-      const found=match(p=>normWiki(p.path)===direct)||match(p=>normWiki(p.path).toLowerCase()===direct.toLowerCase());
+      const found=match(p=>p.sameEntity!==false&&normWiki(p.path)===direct)
+        ||match(p=>p.sameEntity!==false&&normWiki(p.path).toLowerCase()===direct.toLowerCase())
+        ||match(p=>normWiki(p.path)===direct)
+        ||match(p=>normWiki(p.path).toLowerCase()===direct.toLowerCase());
       if(found)return found;
     }
-    if(curDir){
+    if(!isParentRel&&curDir){
       const sib=curDir+'/'+t;
-      const found=match(p=>normWiki(p.path)===sib)||match(p=>normWiki(p.path).toLowerCase()===sib.toLowerCase());
+      const found=match(p=>p.sameEntity!==false&&normWiki(p.path)===sib)
+        ||match(p=>p.sameEntity!==false&&normWiki(p.path).toLowerCase()===sib.toLowerCase())
+        ||match(p=>normWiki(p.path)===sib)
+        ||match(p=>normWiki(p.path).toLowerCase()===sib.toLowerCase());
       if(found)return found;
     }
     return match(p=>normWiki(p.path)===t)
       ||match(p=>normWiki(p.path).toLowerCase()===lower)
+      ||match(p=>p.fullPath&&normWiki(p.fullPath)===t)
+      ||match(p=>p.fullPath&&normWiki(p.fullPath).toLowerCase()===lower)
       ||match(p=>normWiki(p.filename)===t||p.stem===t||normWiki(p.path).split('/').pop()===t)
       ||match(p=>normWiki(p.filename).toLowerCase()===lower||(p.stem||'').toLowerCase()===lower||normWiki(p.path).split('/').pop().toLowerCase()===lower);
   }
@@ -479,9 +539,14 @@ function init(){
       draftEl=null;
       draftBox.hidden=true;
     }
+    if(wikiFocusEl){
+      if(wikiFocusEl.isConnected&&placeBox(wikiFocusBox,wikiFocusEl,4))wikiFocusBox.hidden=false;
+      else wikiFocusBox.hidden=true;
+    }
     if(picking){
       if(lastPtr){
-        const under=document.elementFromPoint(lastPtr.x,lastPtr.y);
+        const rawUnder=document.elementFromPoint(lastPtr.x,lastPtr.y);
+        const under=snapPickTarget(rawUnder);
         if(under&&!isBridge(under)&&under!==document.documentElement&&under!==document.body)hovered=under;
       }
       if(hovered&&hovered.isConnected&&placeBox(pickBox,hovered,0))pickBox.hidden=false;
@@ -510,15 +575,52 @@ function init(){
     if(document.documentElement)ro.observe(document.documentElement);
     if(document.body)ro.observe(document.body);
     if(draftEl&&draftEl.isConnected)ro.observe(draftEl);
+    if(wikiFocusEl&&wikiFocusEl.isConnected)ro.observe(wikiFocusEl);
     for(const item of tracked){if(item.el&&item.el.isConnected)ro.observe(item.el);}
     for(const item of wikiTracked){if(item.el&&item.el.isConnected)ro.observe(item.el);}
+  }
+  function clearWikiFocus(){
+    clearTimeout(wikiFocusFadeTimer);
+    clearTimeout(wikiFocusHideTimer);
+    wikiFocusFadeTimer=0;
+    wikiFocusHideTimer=0;
+    wikiFocusEl=null;
+    wikiFocusBox.hidden=true;
+    wikiFocusBox.classList.remove('is-fading');
+  }
+  function findWikiAnchorEl(rawAnchor){
+    const anchor=String(rawAnchor||'').trim().replace(/^#/,'');
+    if(!anchor)return null;
+    const byId=document.getElementById(anchor);
+    if(byId&&!isBridge(byId))return byId;
+    const attrEsc=anchor.replace(/\\\\/g,'\\\\\\\\').replace(/"/g,'\\\\"');
+    for(const sel of ['[data-ref="'+attrEsc+'"]','[data-ve-entity="'+attrEsc+'"]','[id$="-'+attrEsc+'"]']){
+      try{
+        const found=$$(sel).find(el=>!isBridge(el));
+        if(found)return found;
+      }catch{}
+    }
+    return null;
+  }
+  function focusWikiAnchor(anchor){
+    const el=findWikiAnchorEl(anchor);
+    if(!el)return;
+    clearWikiFocus();
+    wikiFocusEl=el;
+    el.scrollIntoView({behavior:'smooth',block:'center'});
+    wikiFocusBox.classList.remove('is-fading');
+    if(placeBox(wikiFocusBox,el,4))wikiFocusBox.hidden=false;
+    refreshObserved();
+    startAnimSync(900);
+    wikiFocusFadeTimer=setTimeout(()=>{wikiFocusBox.classList.add('is-fading');},2000);
+    wikiFocusHideTimer=setTimeout(()=>{clearWikiFocus();refreshObserved();},2450);
   }
   function clearDrillHover(){
     if(!activeDrill)return;
     activeDrill.el.classList.remove('is-drill-hover');
     activeDrill.badge?.classList.remove('is-hovered');
     activeDrill=null;
-    post({type:'ve-wiki:hover',filename:''});
+    post({type:'ve-wiki:hover',filename:'',anchor:''});
   }
   function enterDrill(el){
     if(picking)return;
@@ -532,7 +634,7 @@ function init(){
     meta.el.classList.add('is-drill-hover');
     meta.badge?.classList.add('is-hovered');
     const r=meta.el.getBoundingClientRect();
-    post({type:'ve-wiki:hover',filename:meta.target.filename,rect:{left:r.left,top:r.top,right:r.right,bottom:r.bottom}});
+    post({type:'ve-wiki:hover',filename:meta.target.filename,anchor:meta.anchorId||'',rect:{left:r.left,top:r.top,right:r.right,bottom:r.bottom}});
   }
   function leaveDrill(el,related){
     const meta=drillMeta.get(el);
@@ -547,7 +649,7 @@ function init(){
     e.preventDefault();
     e.stopPropagation();
     clearDrillHover();
-    post({type:'ve-wiki:navigate',filename:meta.target.filename});
+    post({type:'ve-wiki:navigate',filename:meta.target.filename,anchor:meta.anchorId||''});
   }
   function bindDrillElement(el){
     if(drillBound.has(el))return;
@@ -565,11 +667,13 @@ function init(){
     clearDrillHover();
     wikiHost.replaceChildren();
     wikiTracked=[];
-    const nodes=$$('[data-ve-child]').filter(el=>!isBridge(el));
+    const nodes=$$('[data-ve-link], [data-ve-child]').filter(el=>!isBridge(el));
     for(const el of nodes){
-      const raw=el.getAttribute('data-ve-child');
-      const target=resolveWikiTarget(raw);
+      const raw=el.hasAttribute('data-ve-link')?el.getAttribute('data-ve-link'):el.getAttribute('data-ve-child');
+      const {targetPath,anchorId}=parseWikiLink(raw);
       el.classList.remove('ve-drill-node','ve-drill-card','ve-drill-chip','is-drill-hover');
+      if(!targetPath&&!anchorId){drillMeta.delete(el);continue;}
+      const target=resolveWikiTarget(targetPath);
       if(!target){drillMeta.delete(el);continue;}
       const isSvg=typeof SVGElement!=='undefined'&&el instanceof SVGElement;
       const isInline=!isSvg&&el.matches('span,a,button,code,em,strong,small,b,i,mark');
@@ -580,8 +684,8 @@ function init(){
       if(!el.hasAttribute('role')&&!el.matches('a[href],button'))el.setAttribute('role','button');
       let badge=null;
       if(!isInline){
-        const label=target.childCount>0?('↳ '+target.childCount+' sub'):'↳ Detail';
-        badge=h('button',{type:'button',class:'ve-drill-badge','data-ve-bridge-ui':'',tabindex:'-1','aria-label':'Open '+target.title});
+        const label=anchorId?(anchorId.length<=16?('↳ #'+anchorId):'↳ Detail'):(target.childCount>0?('↳ '+target.childCount+' sub'):'↳ Detail');
+        badge=h('button',{type:'button',class:'ve-drill-badge','data-ve-bridge-ui':'',tabindex:'-1','aria-label':'Open '+target.title+(anchorId?' #'+anchorId:'')});
         badge.innerHTML='<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.2" y="1.2" width="6.5" height="6.5" rx="1.3"/><path d="M4.5 10.6h4.8a1.3 1.3 0 0 0 1.3-1.3V4.5" stroke-linecap="round"/></svg><span></span>';
         badge.lastElementChild.textContent=label;
         badge.addEventListener('pointerenter',()=>enterDrill(el));
@@ -589,7 +693,7 @@ function init(){
         badge.addEventListener('click',e=>navigateDrill(el,e));
         wikiHost.append(badge);
       }
-      const meta={el,target,badge};
+      const meta={el,target,anchorId,badge};
       drillMeta.set(el,meta);
       bindDrillElement(el);
       wikiTracked.push(meta);
@@ -633,7 +737,7 @@ function init(){
       const slot=seen.get(el)||0;
       seen.set(el,slot+1);
       const handleLabel=isAgent?'Open AI comment':'Open comment';
-      const handle=h('button',{type:'button',class:'ve-raft-box-handle','data-ve-bridge-ui':'',title:handleLabel,'aria-label':handleLabel,onclick:e=>{e.stopPropagation();e.preventDefault();post({type:'ve-comment:select',id:t.id});}});
+      const handle=h('button',{type:'button',class:'ve-raft-box-handle','data-ve-bridge-ui':'',title:handleLabel,'aria-label':handleLabel,onclick:e=>{e.stopPropagation();e.preventDefault();post({type:'ve-comment:select',id:t.threadId||t.id});}});
       if(slot>0)handle.style.right=(-7+slot*18)+'px';
       box.append(handle);
       if(hoveredId&&hoveredId===t.id)box.classList.add('is-active');
@@ -658,7 +762,7 @@ function init(){
       post({type:'ve-comment:focus-miss',id});
     }
   }
-  api={applyPick,renderBoxes,renderDraftBox,updateHover,focusThread,syncWikiLinks};
+  api={applyPick,renderBoxes,renderDraftBox,updateHover,focusThread,syncWikiLinks,focusWikiAnchor};
   if(activeTheme)applyThemeToDoc(activeTheme,activeThemeMode);
   applyPick();
   renderBoxes();
@@ -723,7 +827,8 @@ function init(){
   document.addEventListener('pointermove',e=>{
     if(!picking)return;
     lastPtr={x:e.clientX,y:e.clientY};
-    const target=document.elementFromPoint(e.clientX,e.clientY);
+    const rawUnder=document.elementFromPoint(e.clientX,e.clientY);
+    const target=snapPickTarget(rawUnder);
     if(!target||isBridge(target)||target===document.documentElement||target===document.body){hovered=null;pickBox.hidden=true;return;}
     hovered=target;
     if(placeBox(pickBox,target,0))pickBox.hidden=false;
@@ -733,10 +838,11 @@ function init(){
     if(!picking)return;
     e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
     const raw=hovered||e.target;
-    const target=raw&&raw.nodeType===1?raw:raw?.parentElement;
+    const base=raw&&raw.nodeType===1?raw:raw?.parentElement;
+    const target=snapPickTarget(base);
     if(!target||isBridge(target))return;
     const selector=cssPath(target);
-    const where={kind:'element',selector,tag:target.tagName.toLowerCase(),label:labelOf(target),quote:clean(target.textContent).slice(0,240),headings:headingTrail(target)};
+    const where={kind:'element',selector,tag:(target.localName||target.tagName||'').toLowerCase(),label:labelOf(target),quote:textOf(target).slice(0,240),headings:headingTrail(target)};
     picking=false;
     applyPick();
     draftSelector=selector;
@@ -1215,6 +1321,35 @@ const originalIndexBase = {
   watchUrl: new URL(`${originalPrefix}/watch.sh`, publicUrl).href,
   publish: { method: 'PUT', path: '/api/entities/:id/files/<path>.html', contentType: 'text/html; charset=utf-8' },
 };
+function skillsRevMeta() {
+  return {
+    skillsRev: skills.skillsRevision(),
+    changesUrl: new URL(`${originalPrefix}/changes`, publicUrl).href,
+  };
+}
+function parseSkillsRevQuery(raw) {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw !== 'string' || !raw.isWellFormed() || /[\x00-\x1f\x7f]/.test(raw) || raw.trim().length > 80) {
+    throw new ApiError(400, 'Invalid skillsRev parameter');
+  }
+  return raw.trim();
+}
+function buildSkillsRevTransformer(knownSkillsRev) {
+  if (!knownSkillsRev) return null;
+  return ev => {
+    const currentRev = skills.skillsRevision();
+    const evRev = ev.skillsRev || currentRev;
+    if (knownSkillsRev !== evRev) {
+      return {
+        ...ev,
+        skillsRev: evRev,
+        skillsChanged: true,
+        changesUrl: new URL(`${originalPrefix}/changes?since=${encodeURIComponent(knownSkillsRev)}`, publicUrl).href,
+      };
+    }
+    return ev;
+  };
+}
 function publicTemplateCatalog() {
   const defaultTemplate = skills.defaultTemplate();
   const templates = skills.listTemplates().map(tpl => ({
@@ -1226,12 +1361,13 @@ function publicTemplateCatalog() {
     sha256: tpl.sha256,
     url: new URL(`${originalPrefix}/templates/${encodeURIComponent(tpl.id)}.md`, publicUrl).href,
   }));
-  return { defaultTemplate, templates };
+  return { ...skillsRevMeta(), defaultTemplate, templates };
 }
 function buildOriginalIndex() {
   const catalog = publicTemplateCatalog();
   return {
     ...originalIndexBase,
+    ...skillsRevMeta(),
     templatesUrl: new URL(`${originalPrefix}/templates`, publicUrl).href,
     defaultTemplate: catalog.defaultTemplate,
     templates: catalog.templates,
@@ -1249,6 +1385,10 @@ async function serveOriginal(req, res, parts, url) {
   if (parts.length === 1 && req.method === 'GET') return json(res, 200, buildOriginalIndex());
   if (parts.length === 2 && parts[1] === 'watch.sh' && req.method === 'GET') {
     return send(res, 200, watchScript, 'text/x-shellscript; charset=utf-8');
+  }
+  if (parts.length === 2 && parts[1] === 'changes' && req.method === 'GET') {
+    const since = url?.searchParams.get('since') ?? '';
+    return json(res, 200, await skills.changesSince(since));
   }
   if (parts.length === 2 && parts[1] === 'bootstrap-prompt' && req.method === 'GET') {
     const content = skills.getEffectiveDoc('webui/bootstrap-prompt.md');
@@ -1683,6 +1823,7 @@ const http = createServer(async (req, res) => {
         const explainerId = rawExplainer ? validateExplainerId(rawExplainer) : null;
         const onceRaw = (url.searchParams.get('once') ?? '').trim().toLowerCase();
         const once = onceRaw === '1' || onceRaw === 'true';
+        const knownSkillsRev = parseSkillsRevQuery(url.searchParams.get('skillsRev'));
         skillEvents.subscribe(req, res, {
           entityId: '__skills__',
           filename: explainerId,
@@ -1694,6 +1835,7 @@ const http = createServer(async (req, res) => {
           client: url.searchParams.get('client') ?? '',
           ip: req.socket?.remoteAddress,
           tokenId: auth.keyId ?? (auth.accountId && !auth.builtIn ? `account:${auth.accountId}` : null),
+          transformEvent: buildSkillsRevTransformer(knownSkillsRev),
         });
         return;
       }
@@ -1722,6 +1864,7 @@ const http = createServer(async (req, res) => {
         };
         const onceRaw = (url.searchParams.get('once') ?? '').trim().toLowerCase();
         const once = onceRaw === '1' || onceRaw === 'true';
+        const knownSkillsRev = parseSkillsRevQuery(url.searchParams.get('skillsRev'));
         events.subscribe(req, res, {
           entityId: subTarget.entityId,
           filename: subTarget.filename,
@@ -1735,6 +1878,7 @@ const http = createServer(async (req, res) => {
           inScope: catalog.inScope,
           tokenId: subTarget.tokenId,
           expiresAt: subTarget.expiresAt,
+          transformEvent: buildSkillsRevTransformer(knownSkillsRev),
         });
         return;
       }
@@ -2008,17 +2152,32 @@ const http = createServer(async (req, res) => {
               const actor = commentActor(body.authorName, auth);
               if (body.replyTo !== undefined) {
                 const explicitExplainer = body.explainerId ?? body.explainer ?? null;
-                const result = await skillComments.reply({ filename: explicitExplainer, threadId: body.replyTo, author: actor, body: body.body });
+                let resolvedAnchor = { where: undefined, anchorMatched: true, matchedCount: 0 };
+                if (body.where !== undefined && body.where !== null) {
+                  const normalizedWhere = normalizeWhere(body.where);
+                  const existingThread = skillComments.getThread(body.replyTo);
+                  const htmlKey = explicitExplainer || existingThread.filename;
+                  let renderedHtml = '';
+                  try { renderedHtml = skills.getExplainerHtml(htmlKey); } catch {}
+                  resolvedAnchor = resolveCommentWhere(renderedHtml, normalizedWhere);
+                }
+                const result = await skillComments.reply({
+                  filename: explicitExplainer,
+                  threadId: body.replyTo,
+                  author: actor,
+                  body: body.body,
+                  where: resolvedAnchor.where,
+                });
                 if (auth.role === 'admin') {
                   skillEvents.emit({
                     type: 'comment.replied',
                     entityId: '__skills__',
                     filename: result.thread.filename,
                     path: result.thread.filename,
-                    payload: { threadId: result.thread.id, explainerId: result.thread.filename, reply: result.reply, reopened: result.reopened, thread: result.thread, author: actor },
+                    payload: { ...skillsRevMeta(), threadId: result.thread.id, explainerId: result.thread.filename, reply: result.reply, reopened: result.reopened, thread: result.thread, author: actor },
                   });
                 }
-                return json(res, 201, result);
+                return json(res, 201, { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount });
               }
               const targetExplainer = body.explainerId ?? body.explainer;
               if (!targetExplainer) throw new ApiError(400, 'explainerId is required');
@@ -2037,7 +2196,7 @@ const http = createServer(async (req, res) => {
                   entityId: '__skills__',
                   filename: targetExplainer,
                   path: targetExplainer,
-                  payload: { threadId: result.thread.id, explainerId: targetExplainer, thread: result.thread, author: actor },
+                  payload: { ...skillsRevMeta(), threadId: result.thread.id, explainerId: targetExplainer, thread: result.thread, author: actor },
                 });
               }
               return json(res, 201, { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount });
@@ -2056,7 +2215,7 @@ const http = createServer(async (req, res) => {
                 entityId: '__skills__',
                 filename: explainerId,
                 path: explainerId ?? '',
-                payload: { explainerId, note, openCount: counts.open, threads, summary, dispatchedBy: auth.name || 'Owner' },
+                payload: { ...skillsRevMeta(), explainerId, note, openCount: counts.open, threads, summary, dispatchedBy: auth.name || 'Owner' },
               });
               const listeners = skillEvents.hostSummary({ entityId: '__skills__', filename: explainerId });
               return json(res, 200, {
@@ -2084,6 +2243,7 @@ const http = createServer(async (req, res) => {
                 filename: explainerId,
                 path: explainerId,
                 payload: {
+                  ...skillsRevMeta(),
                   threadId: thread.id,
                   thread,
                   explainerId,
@@ -2122,7 +2282,7 @@ const http = createServer(async (req, res) => {
                   entityId: '__skills__',
                   filename: result.thread.filename,
                   path: result.thread.filename,
-                  payload: { threadId: result.thread.id, explainerId: result.thread.filename, thread: result.thread },
+                  payload: { ...skillsRevMeta(), threadId: result.thread.id, explainerId: result.thread.filename, thread: result.thread },
                 });
               }
               return json(res, 200, result);
@@ -2130,8 +2290,26 @@ const http = createServer(async (req, res) => {
             if (parts.length === 3 && req.method === 'PATCH') {
               requireSkillsEditEnabled();
               const body = await readJson(req, 32768);
-              fields(body, ['body'], ['body']);
-              return json(res, 200, await skillComments.edit({ commentId: parts[2], body: body.body }));
+              fields(body, ['body', 'where'], ['body']);
+              let whereArg = undefined;
+              let resolvedAnchor = null;
+              if (Object.hasOwn(body, 'where')) {
+                if (body.where === null) {
+                  whereArg = null;
+                  resolvedAnchor = { anchorMatched: true, matchedCount: 0 };
+                } else {
+                  const normalizedWhere = normalizeWhere(body.where);
+                  const ownerThread = skillComments.list().threads.find(t => t.id === parts[2] || t.replies.some(r => r.id === parts[2]));
+                  let renderedHtml = '';
+                  if (ownerThread) {
+                    try { renderedHtml = skills.getExplainerHtml(ownerThread.filename); } catch {}
+                  }
+                  resolvedAnchor = resolveCommentWhere(renderedHtml, normalizedWhere);
+                  whereArg = resolvedAnchor.where;
+                }
+              }
+              const result = await skillComments.edit({ commentId: parts[2], body: body.body, where: whereArg });
+              return json(res, 200, resolvedAnchor ? { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount } : result);
             }
             if (parts.length === 3 && req.method === 'DELETE') {
               requireSkillsEditEnabled();
@@ -2326,6 +2504,7 @@ const http = createServer(async (req, res) => {
             return json(res, result.extra?.existed ? 200 : 201, {
               page: scopedPage(result.page, id), revision: result.revision,
               version: result.version, commentsUrl: result.commentsUrl, openComments: result.openComments,
+              ...skillsRevMeta(),
               render: result.render,
             });
           }
@@ -2409,17 +2588,23 @@ const http = createServer(async (req, res) => {
             const page = await requirePage(filename);
             const actor = commentActor(body.authorName, auth);
             if (body.replyTo !== undefined) {
-              const result = await comments.reply({ filename, threadId: body.replyTo, author: actor, body: body.body });
+              let resolvedAnchor = { where: undefined, anchorMatched: true, matchedCount: 0 };
+              if (body.where !== undefined && body.where !== null) {
+                const normalizedWhere = normalizeWhere(body.where);
+                const renderedBytes = await regularBytes(filename);
+                resolvedAnchor = resolveCommentWhere(renderedBytes ? renderedBytes.toString('utf8') : '', normalizedWhere);
+              }
+              const result = await comments.reply({ filename, threadId: body.replyTo, author: actor, body: body.body, where: resolvedAnchor.where });
               if (auth.role !== 'agent') {
                 events.emit({
                   type: 'comment.replied',
                   entityId: page.entityId ?? null,
                   filename,
                   path: page.path || filename,
-                  payload: { threadId: result.thread.id, reply: result.reply, reopened: result.reopened, thread: result.thread, author: actor },
+                  payload: { ...skillsRevMeta(), threadId: result.thread.id, reply: result.reply, reopened: result.reopened, thread: result.thread, author: actor },
                 });
               }
-              return json(res, 201, result);
+              return json(res, 201, { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount });
             }
             const latest = await history.latestVersion(filename);
             const verNum = body.version !== undefined ? parseVersionQuery(body.version) : (latest?.version ?? null);
@@ -2434,7 +2619,7 @@ const http = createServer(async (req, res) => {
                 entityId: page.entityId ?? null,
                 filename,
                 path: page.path || filename,
-                payload: { threadId: result.thread.id, thread: result.thread, author: actor },
+                payload: { ...skillsRevMeta(), threadId: result.thread.id, thread: result.thread, author: actor },
               });
             }
             return json(res, 201, { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount });
@@ -2464,7 +2649,7 @@ const http = createServer(async (req, res) => {
                 entityId: page.entityId ?? null,
                 filename,
                 path: page.path || filename,
-                payload: { threadId: result.thread.id, thread: result.thread },
+                payload: { ...skillsRevMeta(), threadId: result.thread.id, thread: result.thread },
               });
             }
             return json(res, 200, result);
@@ -2547,7 +2732,7 @@ const http = createServer(async (req, res) => {
               entityId: page.entityId ?? null,
               filename: id,
               path: page.path || id,
-              payload: { note, openCount: counts.open, currentVersion, threads, summary, dispatchedBy: auth.name || 'Owner' },
+              payload: { ...skillsRevMeta(), note, openCount: counts.open, currentVersion, threads, summary, dispatchedBy: auth.name || 'Owner' },
             });
             const listeners = events.hostSummary({ entityId: page.entityId ?? null, filename: id, inScope: catalog.inScope });
             return json(res, 200, {
@@ -2564,17 +2749,23 @@ const http = createServer(async (req, res) => {
             fields(body, ['body', 'where', 'replyTo', 'version', 'revision', 'authorName'], ['body']);
             const actor = commentActor(body.authorName, auth);
             if (body.replyTo !== undefined) {
-              const result = await comments.reply({ filename: id, threadId: body.replyTo, author: actor, body: body.body });
+              let resolvedAnchor = { where: undefined, anchorMatched: true, matchedCount: 0 };
+              if (body.where !== undefined && body.where !== null) {
+                const normalizedWhere = normalizeWhere(body.where);
+                const renderedBytes = await regularBytes(id);
+                resolvedAnchor = resolveCommentWhere(renderedBytes ? renderedBytes.toString('utf8') : '', normalizedWhere);
+              }
+              const result = await comments.reply({ filename: id, threadId: body.replyTo, author: actor, body: body.body, where: resolvedAnchor.where });
               if (auth.role !== 'agent') {
                 events.emit({
                   type: 'comment.replied',
                   entityId: page.entityId ?? null,
                   filename: id,
                   path: page.path || id,
-                  payload: { threadId: result.thread.id, reply: result.reply, reopened: result.reopened, thread: result.thread, author: actor },
+                  payload: { ...skillsRevMeta(), threadId: result.thread.id, reply: result.reply, reopened: result.reopened, thread: result.thread, author: actor },
                 });
               }
-              return json(res, 201, result);
+              return json(res, 201, { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount });
             }
             const latest = await history.latestVersion(id);
             const verNum = body.version !== undefined ? parseVersionQuery(body.version) : (latest?.version ?? null);
@@ -2589,7 +2780,7 @@ const http = createServer(async (req, res) => {
                 entityId: page.entityId ?? null,
                 filename: id,
                 path: page.path || id,
-                payload: { threadId: result.thread.id, thread: result.thread, author: actor },
+                payload: { ...skillsRevMeta(), threadId: result.thread.id, thread: result.thread, author: actor },
               });
             }
             return json(res, 201, { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount });
@@ -2609,15 +2800,29 @@ const http = createServer(async (req, res) => {
                 entityId: page.entityId ?? null,
                 filename: id,
                 path: page.path || id,
-                payload: { threadId: result.thread.id, thread: result.thread },
+                payload: { ...skillsRevMeta(), threadId: result.thread.id, thread: result.thread },
               });
             }
             return json(res, 200, result);
           }
           if (parts.length === 4 && req.method === 'PATCH') {
             if (!isWorkspaceMember) throw new ApiError(403, 'Admin authentication required');
-            const body = await readJson(req, 32768); fields(body, ['body'], ['body']);
-            return json(res, 200, await comments.edit({ filename: id, commentId: parts[3], body: body.body }));
+            const body = await readJson(req, 32768); fields(body, ['body', 'where'], ['body']);
+            let whereArg = undefined;
+            let resolvedAnchor = null;
+            if (Object.hasOwn(body, 'where')) {
+              if (body.where === null) {
+                whereArg = null;
+                resolvedAnchor = { anchorMatched: true, matchedCount: 0 };
+              } else {
+                const normalizedWhere = normalizeWhere(body.where);
+                const renderedBytes = await regularBytes(id);
+                resolvedAnchor = resolveCommentWhere(renderedBytes ? renderedBytes.toString('utf8') : '', normalizedWhere);
+                whereArg = resolvedAnchor.where;
+              }
+            }
+            const result = await comments.edit({ filename: id, commentId: parts[3], body: body.body, where: whereArg });
+            return json(res, 200, resolvedAnchor ? { ...result, anchorMatched: resolvedAnchor.anchorMatched, matchedCount: resolvedAnchor.matchedCount } : result);
           }
           if (parts.length === 4 && req.method === 'DELETE') {
             if (!isWorkspaceMember) throw new ApiError(403, 'Admin authentication required');
@@ -2684,6 +2889,7 @@ const http = createServer(async (req, res) => {
           return json(res, result.created ? 201 : 200, {
             page: result.page, render: result.render, revision: result.revision,
             version: result.version, commentsUrl: result.commentsUrl, openComments: result.openComments,
+            ...skillsRevMeta(),
           });
         }
         throw new ApiError(404, 'Not found');

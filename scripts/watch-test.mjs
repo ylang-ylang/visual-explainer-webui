@@ -398,3 +398,34 @@ test('watch.sh --mode stream outputs NDJSON events, tracks Last-Event-ID across 
     await srv.close();
   }
 });
+
+test('watch.sh passes --skills-rev and VE_SKILLS_REV as skillsRev query param', async () => {
+  const seen = [];
+  const srv = await startServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    seen.push(u.searchParams.get('skillsRev'));
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ id: '99', type: 'comment.created', skillsRev: 'v2-abcdef01', skillsChanged: true }));
+  });
+  try {
+    const wFlag = runWatcher([
+      '--url', `${srv.baseUrl}/events`,
+      '--skills-rev', 'v1-12345678',
+      '--no-singleton',
+    ], { env: { VE_KEY: 'tok_rev_flag' } });
+    const rFlag = await wFlag.done;
+    assert.equal(rFlag.code, 0, rFlag.stderr);
+    assert.equal(JSON.parse(rFlag.stdout.trim()).skillsChanged, true);
+
+    const wEnv = runWatcher([
+      '--url', `${srv.baseUrl}/events`,
+      '--no-singleton',
+    ], { env: { VE_KEY: 'tok_rev_env', VE_SKILLS_REV: 'v1-87654321' } });
+    const rEnv = await wEnv.done;
+    assert.equal(rEnv.code, 0, rEnv.stderr);
+
+    assert.deepEqual(seen, ['v1-12345678', 'v1-87654321']);
+  } finally {
+    await srv.close();
+  }
+});

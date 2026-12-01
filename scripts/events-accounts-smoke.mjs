@@ -172,6 +172,25 @@ const watchRes = await req('/api/visual-explainer/watch.sh', { token: keyA });
 assert.equal(watchRes.status, 200);
 assert.ok(watchRes.headers.get('content-type').startsWith('text/x-shellscript'));
 assert.ok(watchRes.text.startsWith('#!/bin/sh\n'));
+assert.ok(watchRes.text.includes('--skills-rev'), 'watch.sh must support --skills-rev');
+
+// skillsRev piggyback on /api/visual-explainer, /templates, PUT, and /changes incremental diff
+const origIdx = await req('/api/visual-explainer', { token: keyA });
+assert.equal(origIdx.status, 200);
+const currentSkillsRev = origIdx.data.skillsRev;
+assert.match(currentSkillsRev, /^v\d+-[0-9a-f]{8}$/, `Expected valid skillsRev, got ${currentSkillsRev}`);
+const tplList = await req('/api/visual-explainer/templates', { token: keyA });
+assert.equal(tplList.status, 200);
+assert.equal(tplList.data.skillsRev, currentSkillsRev);
+assert.equal(pub.data.skillsRev, currentSkillsRev, 'PUT response must piggyback skillsRev');
+const noChanges = await req(`/api/visual-explainer/changes?since=${encodeURIComponent(currentSkillsRev)}`, { token: keyA });
+assert.equal(noChanges.status, 200);
+assert.equal(noChanges.data.upToDate, true);
+assert.equal(noChanges.data.skillsRev, currentSkillsRev);
+const resetChanges = await req('/api/visual-explainer/changes?since=v0-deadbeef', { token: keyA });
+assert.equal(resetChanges.status, 200);
+assert.equal(resetChanges.data.upToDate, false);
+assert.equal(resetChanges.data.resetRequired, true);
 
 // Instant disconnect on key revocation (401), expiry update (401), and folder deletion (404)
 {
@@ -201,7 +220,7 @@ assert.ok(watchRes.text.startsWith('#!/bin/sh\n'));
   assert.match(delRes.data.error, /deleted/i);
 }
 
-const sse1 = await openSse(`/api/entities/${folderA.id}/events?path=report.html&client=runner-1`, keyA);
+const sse1 = await openSse(`/api/entities/${folderA.id}/events?path=report.html&client=runner-1&skillsRev=v0-00000000`, keyA);
 const sse2 = await openSse(`/api/entities/${folderA.id}/events?client=runner-2`, keyA);
 
 try {
@@ -211,13 +230,16 @@ try {
   assert.equal(listeners.data.listeners.connectionCount, 2);
   assert.deepEqual([...listeners.data.listeners.hosts[0].clients].sort(), ['runner-1', 'runner-2']);
 
-  // Human comment triggers comment.created on SSE
+  // Human comment triggers comment.created on SSE with piggybacked skillsRev and skillsChanged flag for stale watcher
   const c1 = await req(`/api/pages/${encodeURIComponent(filename)}/comments`, {
     method: 'POST', body: { body: 'Check the 50ms budget.' },
   });
   assert.equal(c1.status, 201);
   const createdEv = await sse1.waitFor(e => e.event === 'comment.created');
   assert.equal(createdEv.data.threadId, c1.data.thread.id);
+  assert.equal(createdEv.data.skillsRev, currentSkillsRev, 'Comment event must piggyback skillsRev');
+  assert.equal(createdEv.data.skillsChanged, true, 'Stale skillsRev subscriber must receive skillsChanged: true');
+  assert.ok(String(createdEv.data.changesUrl || '').includes('since=v0-00000000'));
   const beforeDispatchId = createdEv.id;
 
   // Accounts API rejects 'viewer' role

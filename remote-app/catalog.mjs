@@ -574,7 +574,10 @@ export async function createCatalog(outputDir) {
       if ([...directories.get(id)].some(value => value.startsWith(`${path}/`)) ||
           [...pages.values()].some(entry => entry.entityId === id && entry.path.startsWith(`${path}/`)) ||
           [...entities.values()].some(entry => entry.parent?.entityId === id && inside(entry.parent.path, path))) throw new ApiError(409, 'Folder is not empty');
-      const next = copyDirectories(); next.get(id).delete(path); await persist(entities, pages, next);
+      const next = copyDirectories(); next.get(id).delete(path);
+      const parentDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+      if (parentDir) pruneEmptyPairedDirs(entities, pages, next, id, parentDir);
+      await persist(entities, pages, next);
     },
   };
 }
