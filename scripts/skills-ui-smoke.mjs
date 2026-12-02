@@ -352,14 +352,14 @@ try {
   await rfcCard.locator('[data-set-default-template="rfc-proposal"]').click();
   await page.waitForFunction(() => {
     const card = document.querySelector('#skills-templates-list .skill-tpl-card[data-template-id="rfc-proposal"]');
-    return card && card.textContent.includes('Default');
+    return Boolean(card && card.querySelector('.skill-pill.default-tpl'));
   });
   assert.equal((await req('/api/visual-explainer/templates')).data.defaultTemplate, 'rfc-proposal');
   assert.equal(await rfcCard.locator('[data-delete-template="rfc-proposal"]').isDisabled(), true, 'Active default custom template Delete button must be disabled');
   await page.locator('#skills-templates-list .skill-tpl-card[data-template-id="default"] [data-set-default-template="default"]').click();
   await page.waitForFunction(() => {
     const card = document.querySelector('#skills-templates-list .skill-tpl-card[data-template-id="default"]');
-    return card && card.textContent.includes('Default');
+    return Boolean(card && card.querySelector('.skill-pill.default-tpl'));
   });
   assert.equal((await req('/api/visual-explainer/templates')).data.defaultTemplate, 'default');
   await rfcCard.locator('[data-delete-template="rfc-proposal"]').click();
@@ -412,7 +412,7 @@ try {
   // Inspect Diff modal for references/kit.md -> verify Effective Markdown, Diff vs Upstream (+/-), and Reset button visible.
   await kitRow.locator('.skill-doc-inspect').click();
   await page.waitForSelector('#skill-doc-dialog[open]');
-  await page.waitForFunction(() => document.querySelector('#skill-doc-title')?.textContent === 'references/kit.md');
+  await page.waitForFunction(() => document.querySelector('#skill-doc-title')?.textContent === 'references/kit.md' && !document.querySelector('#skill-doc-body')?.textContent?.includes('Loading'));
   await page.click('#skill-tab-diff');
   await page.waitForSelector('#skill-doc-body .diff-add');
   const diffText = await page.locator('#skill-doc-body').innerText();

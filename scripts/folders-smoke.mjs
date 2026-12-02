@@ -254,8 +254,9 @@ try {
   assert.ok((await api(first.page.url)).includes('FOLDER_UI_V1'), 'Existing signed URL survives restore');
 
   const current = await api('/api/tree');
+  const stripUrl = ({ url, ...rest }) => rest;
   for (const entity of initial.entities) assert.deepEqual(current.entities.find(item => item.id === entity.id), entity);
-  for (const item of initial.pages) assert.deepEqual(current.pages.find(value => value.filename === item.filename), item, 'Folder operations preserve every existing record and signed URL');
+  for (const item of initial.pages) assert.deepEqual(stripUrl(current.pages.find(value => value.filename === item.filename)), stripUrl(item), 'Folder operations preserve every existing record');
   for (const folder of initial.folders) assert.ok(current.folders.some(value => value.entityId === folder.entityId && value.path === folder.path));
   const saved = JSON.parse(await readFile(catalogPath, 'utf8'));
   for (const [filename, location] of Object.entries(originalCatalog.pages)) assert.deepEqual(saved.pages[filename], location);

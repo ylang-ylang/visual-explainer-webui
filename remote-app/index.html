@@ -4098,6 +4098,42 @@
       $('list').scrollTop = scrollTop;
     }
 
+    function ticketNeedsRefresh(urlStr) {
+      if (!urlStr) return false;
+      let parsed;
+      try { parsed = new URL(urlStr, location.href); } catch { return false; }
+      const match = /^\/(?:pages|versions)\/t\/(\d+)\//.exec(parsed.pathname);
+      if (!match) return false;
+      const exp = Number(match[1]);
+      return !Number.isFinite(exp) || (exp - Math.floor(Date.now() / 1000)) <= 120;
+    }
+
+    async function refreshPreviewTicket(page, signal) {
+      if (!page?.filename) return null;
+      const endpoint = page.revision
+        ? '/api/pages/' + encodeURIComponent(page.filename) + '/versions/' + encodeURIComponent(page.revision)
+        : '/api/pages/' + encodeURIComponent(page.filename);
+      const response = await fetch(endpoint, { cache: 'no-store', signal });
+      if (response.status === 401) { showLogin(); return null; }
+      if (!response.ok) {
+        throw new Error(response.status === 404 ? 'Diagram not found.' : `Failed to refresh preview link (${response.status}).`);
+      }
+      const data = await response.json();
+      const freshUrl = page.revision ? data?.version?.url : data?.page?.url;
+      if (!freshUrl) throw new Error('Failed to refresh preview link.');
+      page.url = freshUrl;
+      if (page.revision) {
+        if (historical && historical.filename === page.filename && historical.version?.revision === page.revision) {
+          historical.version.url = freshUrl;
+        }
+      } else {
+        const cached = pages.find(item => item.filename === page.filename);
+        if (cached) cached.url = freshUrl;
+        if (selected && selected.filename === page.filename) selected.url = freshUrl;
+      }
+      return freshUrl;
+    }
+
     async function loadPreview(page) {
       previewRequest?.abort();
       clearTimeout(previewTimer);
@@ -4107,12 +4143,34 @@
       $('preview').hidden = true;
       $('preview').removeAttribute('src');
       showPlaceholder('Loading', page.title, null, '', true);
-      const url = new URL(page.url, location.href);
-      if (page.modified) url.searchParams.set('v', page.modified);
-      url.searchParams.set('embed', '1');
+      const buildPreviewUrl = rawUrl => {
+        const u = new URL(rawUrl, location.href);
+        if (page.modified) u.searchParams.set('v', page.modified);
+        u.searchParams.set('embed', '1');
+        return u;
+      };
       try {
-        const response = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: request.signal });
+        let targetUrl = page.url;
+        let refreshed = false;
+        if (page.filename && ticketNeedsRefresh(targetUrl)) {
+          const nextUrl = await refreshPreviewTicket(page, request.signal);
+          if (previewRequest !== request) return;
+          if (!nextUrl) return;
+          targetUrl = nextUrl;
+          refreshed = true;
+        }
+        let url = buildPreviewUrl(targetUrl);
+        let response = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: request.signal });
         if (previewRequest !== request) return;
+        if (response.status === 410 && page.filename && !refreshed) {
+          const nextUrl = await refreshPreviewTicket(page, request.signal);
+          if (previewRequest !== request) return;
+          if (!nextUrl) return;
+          targetUrl = nextUrl;
+          url = buildPreviewUrl(targetUrl);
+          response = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: request.signal });
+          if (previewRequest !== request) return;
+        }
         if (response.status === 401) { showLogin(); return; }
         if (!response.ok) {
           throw new Error(response.status === 404 ? 'Diagram not found.' : `Failed to load diagram (${response.status}).`);
@@ -5611,7 +5669,7 @@
       $('history-label').textContent = `Viewing ${label} · ${formatDate(version.createdAt)}${version.note ? ' · ' + version.note : ''}`;
       $('history-banner').hidden = false;
       $('viewer-version-label').textContent = label;
-      loadPreview({ title: pageTitle(page) + ' · ' + label, url: version.url });
+      loadPreview({ title: pageTitle(page) + ' · ' + label, url: version.url, filename: page.filename, revision: version.revision });
       if (compact.matches) setNavigation(false);
       $('history-current').focus();
     }
@@ -8835,9 +8893,9 @@
 
     for (const tabBtn of $('skill-doc-dialog').querySelectorAll('.skill-tab')) {
       tabBtn.addEventListener('click', () => {
-        if (!skillDocDialogState?.doc) return;
+        if (!skillDocDialogState) return;
         skillDocDialogState.tab = tabBtn.dataset.tab;
-        renderSkillDocDialog();
+        if (skillDocDialogState.doc) renderSkillDocDialog();
       });
     }
     $('skill-doc-select').addEventListener('change', () => {

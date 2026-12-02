@@ -522,7 +522,10 @@ try {
     assert.equal(afterRename.pages.find(p => p.filename === gw.page.filename).path, 'platform/api-gateway.html');
     assert.equal(afterRename.pages.find(p => p.filename === bucket.page.filename).path, 'platform/api-gateway/token-bucket.html');
     assert.equal(afterRename.pages.find(p => p.filename === orders.page.filename).path, 'platform/order-engine.html');
-    assert.equal(afterRename.pages.find(p => p.filename === gw.page.filename).url, gw.page.url);
+    const renamedGw = afterRename.pages.find(p => p.filename === gw.page.filename);
+    assert.match(new URL(renamedGw.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+    assert.equal((await fetch(renamedGw.url)).status, 200);
+    assert.equal((await fetch(gw.page.url)).status, 200);
 
     // Move platform.html across folders via POST /api/moves -> carries all children, URLs & thumbnails
     await api('/api/moves', { method: 'POST', body: { source: { kind: 'page', filename: sys.page.filename }, destination: { entityId: otherId, path: '' } } });
@@ -534,7 +537,9 @@ try {
     assert.equal(movedSys.path, 'platform.html');
     assert.equal(movedGw.entityId, otherId);
     assert.equal(movedGw.path, 'platform/api-gateway.html');
-    assert.equal(movedGw.url, gw.page.url);
+    assert.match(new URL(movedGw.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+    assert.equal((await fetch(movedGw.url)).status, 200);
+    assert.equal((await fetch(gw.page.url)).status, 200);
     assert.equal(movedBucket.entityId, otherId);
     assert.equal(movedBucket.path, 'platform/api-gateway/token-bucket.html');
     assert.equal((await api(movedGw.thumbUrl)).subarray(0, 4).toString('hex'), '89504e47');

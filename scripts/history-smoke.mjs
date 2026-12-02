@@ -342,7 +342,8 @@ async function servingState() {
 }
 
 async function verifyServingState(saved) {
-  assert.deepEqual(await servingState(), saved, 'Restart must preserve all page URLs, metadata, flat serving bytes and exact mtimes');
+  const stripUrl = items => items.map(({ page: { url, ...page }, ...rest }) => ({ page, ...rest }));
+  assert.deepEqual(stripUrl(await servingState()), stripUrl(saved), 'Restart must preserve all page metadata, flat serving bytes and exact mtimes');
 }
 
 async function sourceAndFolderMoves() {
@@ -443,12 +444,14 @@ async function emptyLibrary() {
   assertLayout(head(), [`${unassigned}/history-empty.htm`]);
   assert.ok(!names(head()).includes(`${unassigned}/.gitkeep`), 'Unassigned marker must disappear when content arrives');
   const moved = await request('/api/pages/history-empty.htm', { method: 'PATCH', body: { entityId: id } });
-  assert.equal(moved.page.url, created.page.url);
+  assert.match(new URL(moved.page.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+  assert.equal((await fetch(moved.page.url)).status, 200);
   assert.equal(moved.page.modified, created.page.modified);
   assertLayout(head(), [`${id}/history-empty.htm`]);
   assert.ok(names(head()).includes(`${unassigned}/.gitkeep`), 'Unassigned directory must persist when its last page moves out');
   const unassignedPage = await request('/api/pages/history-empty.htm', { method: 'PATCH', body: { entityId: null } });
-  assert.equal(unassignedPage.page.url, created.page.url);
+  assert.match(new URL(unassignedPage.page.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+  assert.equal((await fetch(unassignedPage.page.url)).status, 200);
   assert.equal(unassignedPage.page.modified, created.page.modified);
   assertLayout(head(), [`${unassigned}/history-empty.htm`]);
   await cloneChecks('empty-clone');

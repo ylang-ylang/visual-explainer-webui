@@ -391,3 +391,53 @@ test('tokens.listAll() and shares.listAll() sort active-first then newest-first 
     assert.equal('token' in item, false);
   }
 }));
+
+test('tokens.resolveById() distinguishes active, expired, revoked, malformed, and deleted-entity tokens', () => withTempDir(async dir => {
+  const catalog = await createCatalog(dir);
+  await catalog.create('alpha', 'Alpha');
+  await catalog.create('beta', 'Beta');
+  let tokens = await createTokens(dir, catalog);
+
+  assert.deepEqual(tokens.resolveById('not-a-uuid'), { status: 'not_found' });
+  assert.deepEqual(tokens.resolveById('00000000-0000-4000-8000-000000000000'), { status: 'not_found' });
+  assert.deepEqual(tokens.resolveById(null), { status: 'not_found' });
+
+  const permanent = await tokens.create('alpha', 'No Expiry', null);
+  const timed = await tokens.create('alpha', 'Timed', 3600);
+  const willExpire = await tokens.create('beta', 'Will Expire', 3600);
+
+  const okPerm = tokens.resolveById(permanent.token.id);
+  assert.equal(okPerm.status, 'ok');
+  assert.equal(okPerm.token.id, permanent.token.id);
+  assert.equal(okPerm.token.entityId, 'alpha');
+  assert.equal('hash' in okPerm.token, false);
+  assert.equal('secret' in okPerm.token, false);
+
+  const okTimed = tokens.resolveById(timed.token.id);
+  assert.equal(okTimed.status, 'ok');
+  assert.equal(okTimed.token.entityId, 'alpha');
+
+  // Force willExpire into the past on disk and reload -> status: 'expired'
+  const tokensPath = join(dir, '.tokens.json');
+  const disk = JSON.parse(await readFile(tokensPath, 'utf8'));
+  const expItem = disk.tokens.find(e => e.id === willExpire.token.id);
+  expItem.expiresAt = new Date(Date.now() - 5000).toISOString();
+  await writeFile(tokensPath, JSON.stringify(disk) + '\n', { mode: 0o600 });
+
+  tokens = await createTokens(dir, catalog);
+  const expired = tokens.resolveById(willExpire.token.id);
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.token.id, willExpire.token.id);
+  assert.equal(expired.token.entityId, 'beta');
+  assert.equal(expired.token.expiresAt, expItem.expiresAt);
+  assert.equal('hash' in expired.token, false);
+
+  // Revoking removes it completely -> status: 'not_found'
+  await tokens.revoke('alpha', timed.token.id);
+  assert.deepEqual(tokens.resolveById(timed.token.id), { status: 'not_found' });
+
+  // Revoking entity removes all its tokens -> status: 'not_found'
+  await tokens.revokeEntity('beta');
+  assert.deepEqual(tokens.resolveById(willExpire.token.id), { status: 'not_found' });
+  assert.equal(tokens.resolveById(permanent.token.id).status, 'ok');
+}));

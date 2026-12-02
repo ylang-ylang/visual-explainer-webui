@@ -622,6 +622,96 @@ try {
       await req('/api/skills/settings', { method: 'PATCH', body: { editEnabled: false } });
     }
 
+    // 6. WebUI preview ticket auto-refresh (proactive ticketNeedsRefresh + reactive 410 fallback + version ticket refresh)
+    const secondDemoHtml = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Second Ticket Page</title></head>
+<body><main><h1>Second Ticket Page</h1><p>Fresh ticket verified.</p></main></body></html>`;
+    const secondPub = await req(`/api/entities/${folderA.id}/files/second.html`, {
+      method: 'PUT', token: keyA, raw: true, body: secondDemoHtml,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+    assert.equal(secondPub.status, 201);
+    const secondFilename = secondPub.data.page.filename;
+    assert.ok(new URL(secondPub.data.page.url).pathname.startsWith(`/pages/k/${encodeURIComponent(keyAId)}/`), 'Agent PUT must return /pages/k/<tokenId>/...');
+    assert.ok(!secondPub.data.page.url.includes('ve_'), 'Agent page URL must not expose raw secret');
+
+    // Reload library in WebUI so both pages are cached, then verify current iframe uses /pages/t/<exp>/...
+    await ownerPage.evaluate(() => loadPages(true));
+    await ownerPage.waitForFunction((fn) => pages.some(p => p.filename === fn), secondFilename);
+    const initialIframeSrc = await ownerPage.locator('#preview').getAttribute('src');
+    assert.match(new URL(initialIframeSrc, base).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//, 'WebUI preview iframe must use /pages/t/<exp>/...');
+
+    // Proactive refresh: expire the cached page.url of second.html in-memory, click it, verify GET /api/pages/<fn> refreshes it seamlessly!
+    const refreshHits = [];
+    const onRefreshReq = r => {
+      if (r.method() === 'GET' && new URL(r.url()).pathname === `/api/pages/${encodeURIComponent(secondFilename)}`) {
+        refreshHits.push(r.url());
+      }
+    };
+    ownerPage.on('request', onRefreshReq);
+    try {
+      await ownerPage.evaluate((fn) => {
+        const item = pages.find(p => p.filename === fn);
+        item.url = `${location.origin}/pages/t/1000/${'0'.repeat(64)}/${encodeURIComponent(fn)}`;
+      }, secondFilename);
+      await ownerPage.locator(`.report[data-filename="${secondFilename}"]`).click();
+      await ownerPage.frameLocator('#preview').getByRole('heading', { name: 'Second Ticket Page', exact: true }).waitFor();
+      assert.ok(refreshHits.length >= 1, 'Clicking a page with an expired cached ticket must auto-refresh via GET /api/pages/<filename>');
+      const refreshedCachedUrl = await ownerPage.evaluate((fn) => pages.find(p => p.filename === fn)?.url, secondFilename);
+      assert.match(new URL(refreshedCachedUrl).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+      assert.ok(!refreshedCachedUrl.includes('/pages/t/1000/'), 'Cached page.url must be updated after auto-refresh');
+
+      // Reactive 410 fallback: simulate clock skew where HEAD returns 410 once on a non-expired-looking ticket -> refreshes & succeeds!
+      const fallbackHits = [];
+      const onFallbackReq = r => {
+        if (r.method() === 'GET' && new URL(r.url()).pathname === `/api/pages/${encodeURIComponent(filename)}`) {
+          fallbackHits.push(r.url());
+        }
+      };
+      ownerPage.on('request', onFallbackReq);
+      await ownerPage.route('**/pages/t/**', async route => {
+        if (route.request().method() === 'HEAD') {
+          await route.fulfill({ status: 410, contentType: 'text/html; charset=utf-8', body: '' });
+          return;
+        }
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await ownerPage.locator(`.report[data-filename="${filename}"]`).click();
+        await ownerPage.frameLocator('#preview').getByRole('heading', { name: 'Events and Accounts Demo', exact: true }).waitFor();
+        assert.ok(fallbackHits.length >= 1, '410 HEAD fallback must auto-refresh via GET /api/pages/<filename>');
+      } finally {
+        ownerPage.off('request', onFallbackReq);
+        await ownerPage.unroute('**/pages/t/**');
+      }
+
+      // Historical version ticket auto-refresh: pass an expired /versions/t/1000/... URL to openHistoricalVersion -> auto-refreshes via /api/pages/<fn>/versions/<rev>!
+      const verData = (await req(`/api/pages/${encodeURIComponent(filename)}/versions`)).data.versions[0];
+      const verRefreshHits = [];
+      const onVerRefresh = r => {
+        if (r.method() === 'GET' && new URL(r.url()).pathname === `/api/pages/${encodeURIComponent(filename)}/versions/${encodeURIComponent(verData.revision)}`) {
+          verRefreshHits.push(r.url());
+        }
+      };
+      ownerPage.on('request', onVerRefresh);
+      try {
+        await ownerPage.evaluate(({ fn, ver }) => {
+          const target = pages.find(p => p.filename === fn);
+          openHistoricalVersion(target, { ...ver, url: `${location.origin}/versions/t/1000/${'0'.repeat(64)}/${encodeURIComponent(fn)}/${encodeURIComponent(ver.revision)}` });
+        }, { fn: filename, ver: verData });
+        await ownerPage.locator('#history-banner').waitFor({ state: 'visible' });
+        await ownerPage.frameLocator('#preview').getByRole('heading', { name: 'Events and Accounts Demo', exact: true }).waitFor();
+        assert.ok(verRefreshHits.length >= 1, 'Expired historical version ticket must auto-refresh seamlessly');
+        await ownerPage.click('#history-current');
+        await ownerPage.locator('#history-banner').waitFor({ state: 'hidden' });
+      } finally {
+        ownerPage.off('request', onVerRefresh);
+      }
+    } finally {
+      ownerPage.off('request', onRefreshReq);
+    }
+    assert.equal((await req(`/api/pages/${encodeURIComponent(secondFilename)}`, { method: 'DELETE' })).status, 204);
+
     // Deleting a page cleans up its share links -> 404
     const tempPub = await req(`/api/entities/${folderA.id}/files/disposable.html`, {
       method: 'PUT', token: keyA, raw: true, body: demoHtml,

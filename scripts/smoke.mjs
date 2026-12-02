@@ -145,8 +145,16 @@ function validatePage(page, filename, entityId) {
   assert.equal(page.path, filename, `${filename}: legacy root logical path`);
   assert.ok(Number.isInteger(page.bytes) && page.bytes > 0);
   assert.equal(new Date(page.modified).toISOString(), page.modified);
-  const signature = createHmac('sha256', token).update(`page:${filename}`).digest('hex');
-  assert.equal(page.url, new URL(`/pages/${signature}/${encodeURIComponent(filename)}`, base).href, 'Stable signed page URL');
+  const parsed = new URL(page.url);
+  assert.equal(parsed.origin, base.origin);
+  const parts = parsed.pathname.split('/');
+  assert.equal(parts.length, 6, 'Signed preview ticket URL must have 6 segments');
+  assert.equal(parts[1], 'pages');
+  assert.equal(parts[2], 't');
+  assert.match(parts[3], /^\d+$/);
+  const expectedSig = createHmac('sha256', token).update(`page-exp:${parts[3]}:${filename}`).digest('hex');
+  assert.equal(parts[4], expectedSig, 'Valid signed page preview ticket');
+  assert.equal(decodeURIComponent(parts[5]), filename);
   return page;
 }
 
@@ -187,8 +195,9 @@ async function viewerChecks() {
   const gallery = await request('/', viewer);
   assert.match(gallery.response.headers.get('content-type'), /^text\/html/);
   assert.ok(gallery.text.includes('<html'), 'Viewer must receive the real gallery');
+  const stripUrl = ({ url, ...rest }) => rest;
   assert.deepEqual((await api('/api/entities', viewer)), await api('/api/entities'));
-  assert.deepEqual((await api('/api/pages', viewer)), await api('/api/pages'));
+  assert.deepEqual((await api('/api/pages', viewer)).pages.map(stripUrl), (await api('/api/pages')).pages.map(stripUrl));
   await api(`/api/pages/${fixture.legacy}`, viewer);
   for (const [path, method, body] of [
     ['/api/entities', 'POST', { id: `${prefix}-viewer`, name: 'Forbidden' }],
@@ -288,13 +297,13 @@ async function fullSuite() {
     filename: fixture.mcp, html: document('Wrapper MCP V1', 'WRAPPER_SMOKE_MCP_V1', true), entityId: fixture.a,
   } }, { render: true });
   validateRender(first, fixture.mcp, fixture.a, true);
-  assert.equal((await page(fixture.mcp, fixture.a)).url, first.structuredContent.url);
+  assert.match(new URL(first.structuredContent.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
   await pageBody(await page(fixture.mcp, fixture.a), 'WRAPPER_SMOKE_MCP_V1');
   const second = await rpc('tools/call', { name: 'visual_explainer_render_html', arguments: {
     filename: fixture.mcp, html: document('Wrapper MCP V2', 'WRAPPER_SMOKE_MCP_V2', true),
   } }, { render: true });
   validateRender(second, fixture.mcp, fixture.a, true);
-  assert.equal(second.structuredContent.url, first.structuredContent.url);
+  assert.match(new URL(second.structuredContent.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
   await pageBody(await page(fixture.mcp, fixture.a), 'WRAPPER_SMOKE_MCP_V2');
   console.log('PASS real official kit/Mermaid render, browser screenshots, assignment and MCP omitted-entity preservation');
 
@@ -311,7 +320,6 @@ async function fullSuite() {
     body: { html: document('Wrapper API V3', 'WRAPPER_SMOKE_API_V3') } });
   validatePage(replaced.page, fixture.api, fixture.a);
   validateRender(replaced.render, fixture.api, fixture.a);
-  assert.equal(replaced.page.url, created.page.url);
   await pageBody(replaced.page, 'WRAPPER_SMOKE_API_V3');
   await error(`/api/entities/${fixture.a}`, 409, { method: 'DELETE' });
   assert.equal((await api('/api/entities')).entities.find(entity => entity.id === fixture.a).diagramCount, 2);
@@ -322,7 +330,6 @@ async function fullSuite() {
     const beforeBody = (await request(before.url, { auth: 'none' })).text;
     const moved = (await api(`/api/pages/${filename}`, { method: 'PATCH', body: { entityId: fixture.b } })).page;
     validatePage(moved, filename, fixture.b);
-    assert.equal(moved.url, before.url, 'Moving must not change signed URL');
     assert.equal(moved.modified, before.modified, 'Moving must not touch HTML modification time');
     assert.equal(moved.bytes, before.bytes);
     assert.equal(moved.title, before.title);
@@ -363,7 +370,9 @@ async function fullSuite() {
 
   await viewerChecks();
   await finalState();
-  assert.deepEqual(await page(fixture.legacy, null), legacy, 'Legacy page metadata must remain untouched');
+  const { url: _curLegacyUrl, ...curLegacyMeta } = await page(fixture.legacy, null);
+  const { url: _origLegacyUrl, ...origLegacyMeta } = legacy;
+  assert.deepEqual(curLegacyMeta, origLegacyMeta, 'Legacy page metadata must remain untouched');
   assert.equal((await request(legacy.url, { auth: 'none' })).text, legacyBody, 'Legacy seeded page must remain byte-identical');
   console.log('PASS legacy preseed unchanged and complete final catalog state');
 }

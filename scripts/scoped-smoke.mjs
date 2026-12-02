@@ -133,7 +133,12 @@ async function unchanged(label, action, rendered = false) {
   assert.equal(head(), before, `${label} must not create a commit`);
   const afterTree = await tree(a);
   // The official renderer rewrites equal output; only moves promise stable mtimes.
-  if (rendered) for (const value of [beforeTree, afterTree]) for (const page of value.pages) delete page.modified;
+  for (const value of [beforeTree, afterTree]) {
+    for (const page of value.pages) {
+      delete page.url;
+      if (rendered) delete page.modified;
+    }
+  }
   assert.deepEqual(afterTree, beforeTree, `${label} must not partially change logical locations`);
 }
 async function authChecks() {
@@ -222,7 +227,9 @@ async function versions(page, auth = token) {
 }
 async function versionPreview(page, version, expectedSource, marker, auth = token) {
   const result = await api(`${pageRoute(page)}/versions/${version.revision}`, { auth });
-  assert.deepEqual(result.version, version);
+  const { url: _a, ...gotVer } = result.version;
+  const { url: _b, ...expVer } = version;
+  assert.deepEqual(gotVer, expVer);
   assert.equal(result.html, expectedSource, 'Historical editor reads exact source, not the compiled projection');
   assert.equal(version.sourceAvailable, true);
   const preview = await request(version.url, { auth: null });
@@ -348,8 +355,9 @@ async function mutations() {
   }));
   await request(`${pageRoute(first.page)}/restore`, { method: 'POST', auth: null, cookie: viewerCookie,
     headers: { Origin: base.origin }, body: { revision: first.revision }, status: 401 });
-  assert.deepEqual((await api(`${pageRoute(first.page)}/versions`, { auth: null, cookie: viewerCookie })).versions,
-    await versions(first.page), 'Viewer can inspect real versions');
+  const stripUrl = ({ url, ...rest }) => rest;
+  assert.deepEqual((await api(`${pageRoute(first.page)}/versions`, { auth: null, cookie: viewerCookie })).versions.map(stripUrl),
+    (await versions(first.page)).map(stripUrl), 'Viewer can inspect real versions');
 
   await request(`${entity(a)}/folders`, { method: 'POST', status: 201, auth: agent.secret, body: { path: 'draft/empty/deep' } });
   assert.equal(blob(head(), `${a}/draft/empty/deep/.gitkeep`).length, 0, 'Empty nested folders must materialize in Git');
@@ -371,10 +379,11 @@ async function mutations() {
   await api(`${entity(a)}/folders`, { method: 'PATCH', auth: agent.secret, body: { path: '研究', newPath: 'archive' } });
   const afterFolder = (await tree(a)).pages.find(page => page.filename === first.page.filename);
   assert.equal(afterFolder.path, 'archive/attention/demo.html');
-  assert.equal(afterFolder.url, first.page.url);
+  assert.match(new URL(afterFolder.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+  assert.equal((await tree(a, agent.secret)).pages.find(page => page.filename === first.page.filename).url, first.page.url);
   assert.equal(afterFolder.modified, first.page.modified);
   assert.equal((await stat(join(dataDir, first.page.filename), { bigint: true })).mtimeNs, beforeMove.mtimeNs);
-  assert.equal((await request(first.page.url, { auth: null })).text, compiledV1, 'Folder move never changes legacy signed content');
+  assert.equal((await request(first.page.url, { auth: null })).text, compiledV1, 'Folder move never changes key-bound content');
   assert.deepEqual(blob(head(), `${a}/archive/attention/demo.html`), blob(moveHead, `${a}/${originalPath}`));
   assert.deepEqual(blob(head(), `${a}/archive/attention/demo.src.html`), Buffer.from(v1));
   const movedFolders = (await tree(a)).folders.map(folder => folder.path);
@@ -393,7 +402,7 @@ async function mutations() {
     const result = await api(pageRoute(first.page), { method: 'PUT', body: { html: v1 } });
     assert.equal(result.page.path, movedPath);
     assert.equal(result.page.entityId, a);
-    assert.equal(result.page.url, first.page.url);
+    assert.match(new URL(result.page.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
   }, true);
   await unchanged('Legacy MCP preserves moved logical path', async () => {
     const result = await api('/mcp', { method: 'POST',
@@ -437,7 +446,7 @@ async function mutations() {
   assert.equal(restored.page.filename, first.page.filename);
   assert.equal(restored.page.path, movedPath);
   assert.equal(restored.page.entityId, a);
-  assert.equal(restored.page.url, first.page.url);
+  assert.match(new URL(restored.page.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
   assert.equal(restored.revision, head());
   assert.notEqual(restored.revision, second.revision);
   assert.deepEqual(git('rev-list', 'main').split('\n').slice(1), historyBeforeRestore, 'Restore appends one real commit, never rewrites prior history');
@@ -479,8 +488,9 @@ async function persistence() {
   assert.deepEqual((await api(`${entity(a)}/tokens`)).tokens, [saved.agent.token]);
   assert.equal((await request(file(a, saved.page.path), { auth: saved.agent.secret })).text, saved.source);
   assert.equal((await request(file(b, originalPath), { auth: saved.foreign.secret })).text, saved.otherSource);
-  assert.deepEqual((await api(pageRoute(saved.page))).page, saved.page);
-  assert.deepEqual(await versions(saved.page), saved.versions);
+  const stripUrl = ({ url, ...rest }) => rest;
+  assert.deepEqual(stripUrl((await api(pageRoute(saved.page))).page), stripUrl(saved.page));
+  assert.deepEqual((await versions(saved.page)).map(stripUrl), saved.versions.map(stripUrl));
   assert.ok((await request(saved.originalVersion.url, { auth: null })).text.includes('SCOPED_A_V1'));
   await secretAudit(saved.issued);
   synced();
@@ -498,8 +508,9 @@ async function projectedMigration() {
   assert.equal(page.filename, 'legacy.html');
   assert.equal(page.path, 'legacy.html');
   assert.equal(page.entityId, 'migration-space');
-  const signature = createHmac('sha256', token).update('page:legacy.html').digest('hex');
-  assert.equal(page.url, new URL(`/pages/${signature}/legacy.html`, base).href);
+  assert.match(new URL(page.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\/legacy\.html$/);
+  const legacySig = createHmac('sha256', token).update('page:legacy.html').digest('hex');
+  await request(`/pages/${legacySig}/legacy.html`, { auth: null, status: 404 });
   const original = await readFile(join(dataDir, 'legacy.html'));
   assert.deepEqual((await request(page.url, { auth: null })).bytes, original, 'Existing signed current URL must preserve original bytes');
   assert.deepEqual(blob(head(), 'migration-space/legacy.html'), blob(legacy, 'migration-space/legacy.html'));

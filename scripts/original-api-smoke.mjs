@@ -67,7 +67,7 @@ async function readonlySnapshot() {
 }
 function renderEvidence(result) {
   // Signed page URLs are capabilities too; never put them in shared evidence.
-  return JSON.stringify(result, null, 2).replace(/https?:\/\/[^\s"\\]+\/pages\/[a-f0-9]{64}\/[^\s"\\]+/g, '[signed page URL]');
+  return JSON.stringify(result, null, 2).replace(/https?:\/\/[^\s"\\]+\/pages\/(?:[kt]\/[^/\s"\\]+\/)?[a-f0-9]{64}\/[^\s"\\]+/g, '[signed page URL]');
 }
 async function sheets(result, phase) {
   const images = result.render.content.filter(item => item.type === 'image');
@@ -209,6 +209,8 @@ try {
 `;
   await writeFile(join(evidence, 'diagram.src.html'), source);
   const first = await json(route, { method: 'PUT', raw: source, headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 201 });
+  assert.ok(new URL(first.page.url).pathname.startsWith(`/pages/k/${encodeURIComponent(issued.token.id)}/`), 'Scoped agent PUT must return API-key-bound /pages/k/<tokenId>/... URL');
+  assert.ok(!first.page.url.includes('ve_'), 'Page URL must never embed raw API key secret');
   assert.equal(first.render.isError, undefined);
   assert.equal(first.render.structuredContent.report.figures, 1);
   assert.equal(first.render.structuredContent.report.uncaptioned, 1, 'Initial report must expose the missing caption');
@@ -237,6 +239,7 @@ try {
   const versions = await json(`/api/pages/${final.page.filename}/versions`);
   assert.ok(versions.versions.some(version => version.revision === first.revision));
   await request(`/api/entities/${own.id}/tokens/${issued.token.id}`, { auth: token, method: 'DELETE', status: 204 });
+  assert.equal((await fetch(final.page.url)).status, 404, 'Revoking folder key must immediately invalidate its /pages/k/* URL');
   await request(`${prefix}/SKILL.md`, { status: 401 });
   await request(`${prefix}/prepare`, post(args, { status: 401 }));
   assert.equal(await treeDigest(upstreamDir), dependencyBefore, 'Official installed package must remain byte-identical');

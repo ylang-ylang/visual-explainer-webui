@@ -175,6 +175,10 @@ for (const [name, content] of [
   ['delete-[1]+.HTM', html('regex stem')], ['delete-[1]+.sheet.png', 'exact regex sheet'], ['delete-1.sheet.png', 'not owned'],
 ]) await writeFile(join(dir, name), content);
 await api(route('delete-legacy.HTM'), { method: 'PATCH', body: { entityId: 'delete-child', path: 'nested/legacy.htm' } });
+const legacyPage = (await api(route('delete-legacy.HTM'))).page;
+assert.equal((await fetch(legacyPage.url)).status, 200);
+const retiredLegacyUrl = new URL(`/pages/${createHmac('sha256', token).update('page:delete-legacy.HTM').digest('hex')}/delete-legacy.HTM`, base).href;
+assert.equal((await fetch(retiredLegacyUrl)).status, 404, 'Retired permanent 4-segment page URL must return 404');
 const legacyVersion = (await versions({ filename: 'delete-legacy.HTM' }))[0];
 assert.equal(await (await request(route('delete-legacy.HTM') + '/versions/' + legacyVersion.revision)).json().then(data => data.html), '<!-- primary source -->\n');
 await remove('delete-legacy.HTM');
@@ -243,7 +247,7 @@ if (remote?.startsWith('/')) {
 }
 const deleted = [
   { ...nested.page, versionUrl: nestedVersion.url }, { ...root.page, versionUrl: rootVersion.url },
-  { filename: 'delete-legacy.HTM', url: new URL(`/pages/${createHmac('sha256', token).update('page:delete-legacy.HTM').digest('hex')}/delete-legacy.HTM`, base).href, versionUrl: legacyVersion.url },
+  { filename: 'delete-legacy.HTM', url: legacyPage.url, versionUrl: legacyVersion.url },
 ];
 for (const item of deleted) {
   await request(route(item.filename), { status: 404 });

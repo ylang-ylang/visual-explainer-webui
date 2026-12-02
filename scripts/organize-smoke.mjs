@@ -51,9 +51,14 @@ async function currentDenial(id, key, page, revision) {
 const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
 try {
   if (process.env.VE_ORGANIZE_PHASE === 'persistence') {
+    const stripUrls = treeData => ({ ...treeData, pages: treeData.pages.map(({ url, ...rest }) => rest) });
     const saved = JSON.parse(await readFile(checkpoint, 'utf8'));
     assert.equal(head(), saved.head, 'Restart must not manufacture a new version');
-    assert.deepEqual(await api('/api/tree'), saved.tree, 'Full hierarchy and stable page identities persist across restart');
+    const persistedTree = await api('/api/tree');
+    assert.deepEqual(stripUrls(persistedTree), stripUrls(saved.tree), 'Full hierarchy and stable page identities persist across restart');
+    for (const item of persistedTree.pages) {
+      assert.match(new URL(item.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+    }
     assert.equal(JSON.parse(await readFile(join(dir, '.entities.json'))).version, 3);
     for (const item of saved.pages) {
       if (item.id !== null) assert.equal(await api(file(item.id, item.path), { auth: saved.keys[item.id] }), html(item.title));
@@ -107,7 +112,7 @@ try {
     await page.locator(`.report[data-filename="${saved.anchoredPage.filename}"]`).dragTo(page.locator('#folder-root'));
     assert.equal(await page.evaluate(() => window.viewerDragStarts), 0, 'Viewer pointer attempt must not fire a native source gesture');
     assert.equal(await page.locator('#login[open]').count(), 0, 'Read-only drag must not introduce credential prompts');
-    assert.deepEqual(await api('/api/tree'), saved.tree);
+    assert.deepEqual(stripUrls(await api('/api/tree')), stripUrls(saved.tree));
     await context.close();
     await rm(checkpoint);
     console.log('PASS drag restart: exact hierarchy/bytes/URLs/Keys/history retained; former parent denied; viewer cannot drag or mutate');
@@ -337,7 +342,10 @@ try {
     const unassigned = (await api(pageRoute(parentPublished.page), { method: 'PUT', body: { html: html('父级发布图解'), entityId: null } })).page;
     assert.equal(unassigned.entityId, null, 'Legacy explicit-null publication still unassigns a nested page');
     assert.equal(unassigned.path, parentPublished.page.filename);
-    assert.equal(unassigned.url, parentPublished.page.url);
+    assert.match(new URL(parentPublished.page.url).pathname, /^\/pages\/k\/[^/]+\/[0-9a-f]{64}\//);
+    assert.equal((await fetch(parentPublished.page.url)).status, 404, 'Agent key-bound URL must become 404 after page leaves folder scope');
+    assert.match(new URL(unassigned.url).pathname, /^\/pages\/t\/\d+\/[0-9a-f]{64}\//);
+    assert.equal((await fetch(unassigned.url)).status, 200);
     await api(`${entity(b)}/folders`, { method: 'POST', body: { path: 'dest/src/nested/锚定 C/parent-created' }, auth: keys[b], status: 201 });
     assert.ok((await api(`${entity(c)}/tree`, { auth: keys[c] })).folders.some(value => value.path === 'parent-created'));
     await api(`${entity(b)}/folders?path=${encodeURIComponent('dest/src/nested/锚定 C/parent-created')}`, { method: 'DELETE', auth: keys[b], status: 204 });

@@ -54,6 +54,18 @@ export async function createTokens(outputDir, catalog) {
         ? { role: 'agent', entityId: entry.entityId, tokenId: entry.id, expiresAt: entry.expiresAt ?? null }
         : null;
     },
+    resolveById(tokenId) {
+      if (typeof tokenId !== 'string' || !/^[0-9a-f-]{36}$/.test(tokenId)) {
+        return { status: 'not_found' };
+      }
+      const entry = entries.find(item => item.id === tokenId);
+      if (!entry || !catalog.entities().some(entity => entity.id === entry.entityId)) {
+        return { status: 'not_found' };
+      }
+      const token = { ...metadata(entry), entityId: entry.entityId };
+      if (!active(entry)) return { status: 'expired', token };
+      return { status: 'ok', token };
+    },
     list(entityId) { catalog.entity(entityId); return entries.filter(entry => entry.entityId === entityId).map(metadata); },
     listAll() {
       const now = Date.now();

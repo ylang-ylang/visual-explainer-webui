@@ -26,10 +26,20 @@ const publicUrl = new URL(process.env.PUBLIC_URL);
 const outputDir = resolve(process.env.VISUAL_EXPLAINER_OUTPUT_DIR ?? '/data');
 const token = (await readFile(process.env.TOKEN_FILE ?? '/run/secrets/api_token', 'utf8')).trim();
 if (token.length < 32) throw new Error('API token must contain at least 32 characters');
+function parsePositiveIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) throw new Error(`${name} must be a positive integer`);
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error(`${name} must be a positive integer`);
+  return parsed;
+}
+const pageTicketTtlSeconds = parsePositiveIntEnv('PAGE_TICKET_TTL_SECONDS', 1800);
 const upstreamDir = process.env.UPSTREAM_DIR ?? fileURLToPath(new URL('./node_modules/visual-explainer/', import.meta.url));
 const bridgePackage = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 const bridgeVersion = bridgePackage.version;
-const instructions = 'Remote Visual Explainer; no LLM is called. Read visual-explainer://skill/SKILL.md and relevant resources/prompts, inspect your LOCAL project yourself, then send html and filename to visual_explainer_render_html. Do not send local paths or request a server-side browser window. Render results include a persistent browser URL. Anyone with a page URL can read that page; keep it private. Executable ve-flow models are disabled; use declarative data instead. Repository citation checks and video export require local project access and are not remote MCP tools.';
+const instructions = 'Remote Visual Explainer; no LLM is called. Read visual-explainer://skill/SKILL.md and relevant resources/prompts, inspect your LOCAL project yourself, then send html and filename to visual_explainer_render_html. Do not send local paths or request a server-side browser window. Render results include a short-lived signed preview URL. Anyone with a page URL can read that page until it expires; keep it private. Executable ve-flow models are disabled; use declarative data instead. Repository citation checks and video export require local project access and are not remote MCP tools.';
 const galleryHtml = await readFile(new URL('./index.html', import.meta.url));
 const cjkFont = await readFile(new URL('./static/cjk.woff2', import.meta.url));
 const cjkLicense = await readFile(new URL('./static/LICENSE.fonts-wqy-zenhei', import.meta.url));
@@ -141,11 +151,15 @@ function guestErrorHtml(title, message) {
   const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f7f7f8;color:#111318;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}@media(prefers-color-scheme:dark){body{background:#0e1014;color:#f0f2f6}main{background:#14171d;border-color:#242934}p{color:#9ba3b4}}main{max-width:420px;width:100%;padding:28px;border:1px solid #e5e7eb;border-radius:12px;background:#fff;text-align:center}h1{margin:0 0 8px;font-size:17px;font-weight:600}p{margin:0;color:#4b5563}</style></head><body><main><h1>${esc(title)}</h1><p>${esc(message)}</p></main></body></html>`;
 }
-function versionSignature(filename, revision) {
-  return createHmac('sha256', token).update(`version:${filename}:${revision}`).digest('hex');
+function ticketExpirySeconds() {
+  return Math.floor(Date.now() / 1000) + pageTicketTtlSeconds;
+}
+function versionTicketSignature(exp, filename, revision) {
+  return createHmac('sha256', token).update(`version-exp:${exp}:${filename}:${revision}`).digest('hex');
 }
 function versionUrl(filename, revision) {
-  return new URL(`/versions/${versionSignature(filename, revision)}/${encodeURIComponent(filename)}/${revision}`, publicUrl).href;
+  const exp = ticketExpirySeconds();
+  return new URL(`/versions/t/${exp}/${versionTicketSignature(exp, filename, revision)}/${encodeURIComponent(filename)}/${encodeURIComponent(revision)}`, publicUrl).href;
 }
 function exposeVersion(filename, version) {
   const counts = version.version ? (comments.countsByVersion(filename).get(version.version) ?? { open: 0, resolved: 0, total: 0 }) : { open: 0, resolved: 0, total: 0 };
@@ -1156,7 +1170,7 @@ async function saveSource(filename, bytes) {
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }).catch(() => console.error('Source temporary cleanup failed')); }
 }
-async function readPage(filename) {
+async function readPage(filename, auth = null) {
   if (inFlightRender?.isNew && filename === inFlightRender.filename) return null;
   let handle;
   try {
@@ -1174,7 +1188,7 @@ async function readPage(filename) {
     const activity = comments.pageActivity(filename);
     return {
       filename, title, summary, modified, bytes: info.size,
-      url: pageUrl(filename),
+      url: pageUrl(filename, auth),
       thumbUrl: hasThumb ? `/api/pages/${encodeURIComponent(filename)}/thumb?v=${encodeURIComponent(modified)}` : null,
       openComments: activity.open,
       resolvedComments: activity.resolved,
@@ -1189,9 +1203,9 @@ async function readPage(filename) {
   } finally { await handle?.close(); }
 }
 
-async function requirePage(filename) {
+async function requirePage(filename, auth = null) {
   pageFilename(filename);
-  const page = await readPage(filename);
+  const page = await readPage(filename, auth);
   if (!page) throw new ApiError(404, 'Page not found');
   return page;
 }
@@ -1288,12 +1302,12 @@ async function deletePage(filename) {
   }
 }
 
-async function listPages() {
+async function listPages(auth = null) {
   const pages = [];
   for (const entry of await readdir(outputDir, { withFileTypes: true })) {
     if (!entry.isFile() || entry.name.startsWith('__skill-render-') || !/\.html?$/i.test(entry.name) || /\.src\.html?$/i.test(entry.name)) continue;
     if (inFlightRender?.isNew && entry.name === inFlightRender.filename) continue;
-    const page = await readPage(entry.name);
+    const page = await readPage(entry.name, auth);
     if (page) pages.push(page);
   }
   return pages.sort((a, b) => b.modified.localeCompare(a.modified));
@@ -1309,11 +1323,26 @@ function equal(a, b) {
   const aa = Buffer.from(a), bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
 }
-function signature(filename) {
-  return createHmac('sha256', token).update(`page:${filename}`).digest('hex');
+function isSafeHtmlFilename(filename) {
+  return typeof filename === 'string' && filename.length > 0 &&
+    basename(filename) === filename &&
+    filename.isWellFormed() &&
+    !filename.includes('\\') && !filename.includes('..') &&
+    !/[\x00-\x1f\x7f]/.test(filename) && !/\p{Cc}/u.test(filename) &&
+    /\.html?$/i.test(filename) && !/\.src\.html?$/i.test(filename);
 }
-function pageUrl(filename) {
-  return new URL(`/pages/${signature(filename)}/${encodeURIComponent(filename)}`, publicUrl).href;
+function pageKeySignature(tokenId, filename) {
+  return createHmac('sha256', token).update(`page-key:${tokenId}:${filename}`).digest('hex');
+}
+function pageTicketSignature(exp, filename) {
+  return createHmac('sha256', token).update(`page-exp:${exp}:${filename}`).digest('hex');
+}
+function pageUrl(filename, auth = null) {
+  if (auth?.role === 'agent' && auth?.tokenId) {
+    return new URL(`/pages/k/${encodeURIComponent(auth.tokenId)}/${pageKeySignature(auth.tokenId, filename)}/${encodeURIComponent(filename)}`, publicUrl).href;
+  }
+  const exp = ticketExpirySeconds();
+  return new URL(`/pages/t/${exp}/${pageTicketSignature(exp, filename)}/${encodeURIComponent(filename)}`, publicUrl).href;
 }
 function send(res, status, text, type = 'text/plain; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -1789,7 +1818,7 @@ async function cleanupNewRenderArtifacts(filename) {
   }
 }
 
-async function renderQueued(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }, location = null, sourceBytes = null, note = '', { preflight = null, commitCheck = null } = {}) {
+async function renderQueued(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }, location = null, sourceBytes = null, note = '', { preflight = null, commitCheck = null, auth = null } = {}) {
   return runRender(async () => {
     // Step 1 (inside catalog.run, ~1ms): validate filename/location/collisions before Chromium runs.
     const prep = await catalog.run(async () => {
@@ -1865,7 +1894,7 @@ async function renderQueued(args, apiFilename = false, params = { name: 'visual_
         inFlightRender = null;
         const revision = await history.snapshot(prep.targetNote ? `Publish page ${filename}: ${prep.targetNote}` : `Publish page ${filename}`);
         const latest = await history.latestVersion(filename);
-        const page = await requirePage(filename);
+        const page = await requirePage(filename, auth);
         const open = comments.list(filename, { status: 'open' }).threads;
         const commentsUrl = new URL(`/api/pages/${encodeURIComponent(filename)}/comments`, publicUrl).href;
         result.structuredContent = { ...result.structuredContent, url: page.url, entityId: assigned };
@@ -1899,7 +1928,7 @@ function proxyServer() {
       if (tool.name !== 'visual_explainer_render_html') return tool;
       return {
         ...tool,
-        description: 'Render complete HTML or visual-explainer page source on TrueNAS and return a persistent browser URL. Send html, not a local filesystem path. No LLM; executable models disabled.',
+        description: 'Render complete HTML or visual-explainer page source on TrueNAS and return a short-lived signed preview URL. Send html, not a local filesystem path. No LLM; executable models disabled.',
         inputSchema: {
           type: 'object', additionalProperties: false,
           properties: {
@@ -1961,28 +1990,79 @@ const http = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/pages/') && ['GET', 'HEAD'].includes(req.method)) {
       const parts = url.pathname.split('/');
-      if (parts.length !== 4) return send(res, 404, 'Not found');
-      const filename = decodeSegment(parts[3]);
-      if (basename(filename) !== filename || filename.includes('\\') || filename.includes('..') ||
-          /[\x00-\x1f\x7f]/.test(filename) || !/\.html?$/i.test(filename) ||
-          !equal(parts[2], signature(filename))) return send(res, 404, 'Not found');
-      const bytes = await regularBytes(filename).catch(error => {
-        if (error instanceof ApiError && error.status === 409) return null;
-        throw error;
-      });
-      if (bytes === null) return send(res, 404, 'Not found');
-      const body = req.method === 'HEAD' ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(bytes) : bytes);
-      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts; frame-ancestors \'self\'');
-      res.setHeader('Referrer-Policy', 'no-referrer');
-      return send(res, 200, body, 'text/html; charset=utf-8');
+      const head = req.method === 'HEAD';
+      if (parts.length === 6 && parts[2] === 'k') {
+        const tokenId = decodeSegment(parts[3]);
+        const sig = parts[4];
+        const filename = decodeSegment(parts[5]);
+        if (!tokenId || !isSafeHtmlFilename(filename) || !equal(sig, pageKeySignature(tokenId, filename))) {
+          return send(res, 404, head ? '' : guestErrorHtml('Page link unavailable', 'This page link is no longer valid because its API key was revoked or removed.'), 'text/html; charset=utf-8');
+        }
+        const resolved = tokens.resolveById(tokenId);
+        if (resolved.status === 'not_found') {
+          return send(res, 404, head ? '' : guestErrorHtml('Page link unavailable', 'This page link is no longer valid because its API key was revoked or removed.'), 'text/html; charset=utf-8');
+        }
+        if (resolved.status === 'expired') {
+          return send(res, 410, head ? '' : guestErrorHtml('Page link expired', 'This page link has expired along with its API key.'), 'text/html; charset=utf-8');
+        }
+        const assignedEntityId = catalog.assignment(filename);
+        if (!assignedEntityId || !catalog.inScope(resolved.token.entityId, assignedEntityId) ||
+            (inFlightRender?.isNew && filename === inFlightRender.filename)) {
+          return send(res, 404, head ? '' : guestErrorHtml('Page link unavailable', 'This page link is no longer valid because its API key was revoked or removed.'), 'text/html; charset=utf-8');
+        }
+        const bytes = await regularBytes(filename).catch(error => {
+          if (error instanceof ApiError && error.status === 409) return null;
+          throw error;
+        });
+        if (bytes === null) {
+          return send(res, 404, head ? '' : guestErrorHtml('Page link unavailable', 'This page link is no longer valid because its API key was revoked or removed.'), 'text/html; charset=utf-8');
+        }
+        const body = head ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(bytes) : bytes);
+        res.setHeader('Content-Security-Policy', 'sandbox allow-scripts; frame-ancestors \'self\'');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        return send(res, 200, body, 'text/html; charset=utf-8');
+      }
+      if (parts.length === 6 && parts[2] === 't') {
+        const expStr = parts[3];
+        const sig = parts[4];
+        const filename = decodeSegment(parts[5]);
+        if (!/^\d+$/.test(expStr) || !isSafeHtmlFilename(filename) || !equal(sig, pageTicketSignature(expStr, filename))) {
+          return send(res, 404, head ? '' : 'Not found');
+        }
+        if (Math.floor(Date.now() / 1000) >= Number(expStr)) {
+          return send(res, 410, head ? '' : guestErrorHtml('Preview link expired', 'This preview link has expired. Refresh Visual Explainer to continue.'), 'text/html; charset=utf-8');
+        }
+        if (inFlightRender?.isNew && filename === inFlightRender.filename) {
+          return send(res, 404, head ? '' : 'Not found');
+        }
+        const bytes = await regularBytes(filename).catch(error => {
+          if (error instanceof ApiError && error.status === 409) return null;
+          throw error;
+        });
+        if (bytes === null) return send(res, 404, head ? '' : 'Not found');
+        const body = head ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(bytes) : bytes);
+        res.setHeader('Content-Security-Policy', 'sandbox allow-scripts; frame-ancestors \'self\'');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        return send(res, 200, body, 'text/html; charset=utf-8');
+      }
+      return send(res, 404, head ? '' : 'Not found');
     }
     if (url.pathname.startsWith('/versions/') && ['GET', 'HEAD'].includes(req.method)) {
       const parts = url.pathname.split('/');
-      if (parts.length !== 5) throw new ApiError(404, 'Not found');
-      const filename = pageFilename(decodeSegment(parts[3])), revision = parts[4];
-      if (!equal(parts[2], versionSignature(filename, revision))) throw new ApiError(404, 'Not found');
+      const head = req.method === 'HEAD';
+      if (parts.length !== 7 || parts[2] !== 't') return send(res, 404, head ? '' : 'Not found');
+      const expStr = parts[3];
+      const sig = parts[4];
+      const filename = decodeSegment(parts[5]);
+      const revision = decodeSegment(parts[6]);
+      if (!/^\d+$/.test(expStr) || !isSafeHtmlFilename(filename) || !revision || !equal(sig, versionTicketSignature(expStr, filename, revision))) {
+        return send(res, 404, head ? '' : 'Not found');
+      }
+      if (Math.floor(Date.now() / 1000) >= Number(expStr)) {
+        return send(res, 410, head ? '' : guestErrorHtml('Preview link expired', 'This preview link has expired. Refresh Visual Explainer to continue.'), 'text/html; charset=utf-8');
+      }
       const saved = await history.version(filename, revision);
-      const body = req.method === 'HEAD' ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(saved.rendered) : saved.rendered);
+      const body = head ? '' : (url.searchParams.get('embed') === '1' ? injectEmbedBridge(saved.rendered) : saved.rendered);
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts; frame-ancestors \'self\'');
       res.setHeader('Referrer-Policy', 'no-referrer');
       return send(res, 200, body, 'text/html; charset=utf-8');
@@ -2687,7 +2767,7 @@ const http = createServer(async (req, res) => {
           return json(res, 200, { move });
         }
         if (resource === 'tree' && parts.length === 1 && req.method === 'GET') {
-          const pages = await listPages();
+          const pages = await listPages(auth);
           return json(res, 200, {
             entities: catalog.entities().map(entity => withCount(entity, pages)),
             folders: catalog.entities().flatMap(entity => catalog.folders(entity.id).map(folder => ({ entityId: entity.id, ...folder }))),
@@ -2727,7 +2807,7 @@ const http = createServer(async (req, res) => {
         if (resource === 'entities' && action === 'tree' && parts.length === 3 && req.method === 'GET') {
           catalog.entity(id);
           return json(res, 200, { folders: catalog.scopeFolders(id),
-            pages: (await listPages()).filter(page => catalog.inScope(id, page.entityId)).map(page => scopedPage(page, id))
+            pages: (await listPages(auth)).filter(page => catalog.inScope(id, page.entityId)).map(page => scopedPage(page, id))
               .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) });
         }
         if (resource === 'entities' && action === 'folders' && parts.length === 3) {
@@ -2798,6 +2878,7 @@ const http = createServer(async (req, res) => {
             }
             touchWorkingForAuth(auth);
             const result = requireRender(await renderQueued({ filename: `${randomUUID()}.html`, html }, true, undefined, location, bytes, note, {
+              auth,
               async preflight() {
                 catalog.entity(id);
                 const currentFilename = catalog.find(id, path);
@@ -2830,13 +2911,13 @@ const http = createServer(async (req, res) => {
           }
           if (req.method === 'PATCH') {
             if (!filename) throw await fileNotFoundError(id, path, auth);
-            await requirePage(filename);
+            await requirePage(filename, auth);
             const body = await readJson(req, 4096); fields(body, ['path'], ['path']);
             logicalPath(body.path, true);
             const target = catalog.fileLocation(id, body.path);
             const move = await catalog.movePage(filename, target.entityId, target.path, id);
             if (move.moved) await history.snapshot(`Move page ${filename}`);
-            return json(res, 200, { page: scopedPage(await requirePage(filename), id) });
+            return json(res, 200, { page: scopedPage(await requirePage(filename, auth), id) });
           }
         }
         if (resource === 'entities' && action === 'anchors' && parts.length === 3 && req.method === 'GET') {
@@ -2846,7 +2927,7 @@ const http = createServer(async (req, res) => {
           const path = logicalPath(rawPath, true);
           const filename = catalog.find(id, path);
           if (!filename) throw await fileNotFoundError(id, path, auth);
-          const page = await requirePage(filename);
+          const page = await requirePage(filename, auth);
           const bytes = await regularBytes(filename);
           if (bytes === null) throw new ApiError(404, 'Page not found');
           const limit = parseAnchorLimit(url.searchParams.get('limit'));
@@ -2860,7 +2941,7 @@ const http = createServer(async (req, res) => {
           const path = logicalPath(rawPath, true);
           const filename = catalog.find(id, path);
           if (!filename) throw await fileNotFoundError(id, path, auth);
-          const page = await requirePage(filename);
+          const page = await requirePage(filename, auth);
           const entity = auth.role === 'agent' ? auth.entityId : undefined;
           const versions = (await history.versions(filename, entity)).map(version => exposeVersion(filename, version));
           return json(res, 200, { page: scopedPage(page, id), versions });
@@ -2875,13 +2956,13 @@ const http = createServer(async (req, res) => {
               const path = logicalPath(rawPath, true);
               const filename = catalog.find(id, path);
               if (!filename) throw await fileNotFoundError(id, path, auth);
-              const page = scopedPage(await requirePage(filename), id);
+              const page = scopedPage(await requirePage(filename, auth), id);
               const latest = await history.latestVersion(filename);
               const currentVersion = latest ? { number: latest.version, label: latest.label, revision: latest.revision, note: latest.note } : null;
               const { threads, counts } = comments.list(filename, { status: filter, version: versionFilter });
               return json(res, 200, { page, currentVersion, counts, threads, summary: formatCommentsSummary(threads, page, currentVersion) });
             }
-            const scopedPages = (await listPages()).filter(page => catalog.inScope(id, page.entityId)).map(page => scopedPage(page, id));
+            const scopedPages = (await listPages(auth)).filter(page => catalog.inScope(id, page.entityId)).map(page => scopedPage(page, id));
             const items = [];
             let open = 0, resolved = 0, total = 0;
             const summaryBlocks = [];
@@ -2979,7 +3060,7 @@ const http = createServer(async (req, res) => {
         if (resource === 'pages' && parts.length === 1 && req.method === 'GET') {
           const filter = url.searchParams.get('entityId');
           if (filter !== null && filter !== '') catalog.entity(filter);
-          const pages = await listPages();
+          const pages = await listPages(auth);
           return json(res, 200, { pages: filter === null ? pages : pages.filter(page => filter ? catalog.inScope(filter, page.entityId) : page.entityId === null) });
         }
         if (resource === 'pages' && action === 'thumb' && parts.length === 3 && ['GET', 'HEAD'].includes(req.method)) {
@@ -3022,7 +3103,7 @@ const http = createServer(async (req, res) => {
           }
         }
         if (resource === 'pages' && action === 'anchors' && parts.length === 3 && req.method === 'GET') {
-          const page = await requirePage(id);
+          const page = await requirePage(id, auth);
           const bytes = await regularBytes(id);
           if (bytes === null) throw new ApiError(404, 'Page not found');
           const limit = parseAnchorLimit(url.searchParams.get('limit'));
@@ -3030,7 +3111,7 @@ const http = createServer(async (req, res) => {
           return json(res, 200, { page, anchors });
         }
         if (resource === 'pages' && action === 'comments') {
-          const page = await requirePage(id);
+          const page = await requirePage(id, auth);
           if (parts.length === 3 && req.method === 'GET') {
             const filter = url.searchParams.get('status') || 'all';
             const versionFilter = parseVersionQuery(url.searchParams.get('version'));
@@ -3159,17 +3240,18 @@ const http = createServer(async (req, res) => {
           return json(res, 200, { version: exposeVersion(id, saved.version), html: saved.html });
         }
         if (resource === 'pages' && action === 'restore' && parts.length === 3 && req.method === 'POST') {
-          await requirePage(id);
+          await requirePage(id, auth);
           const body = await readJson(req, 4096); fields(body, ['revision', 'version', 'note'], []);
           const targetRef = body.revision ?? body.version;
           if (targetRef === undefined || targetRef === null || targetRef === '') throw new ApiError(400, 'Expected revision or version');
           const requestedNote = cleanNote(body.note);
           const result = requireRender(await renderQueued({ filename: id, html: '' }, true, undefined, null, null, requestedNote, {
+            auth,
             async preflight() {
               if (auth.role === 'agent' && !catalog.inScope(auth.entityId, catalog.assignment(id))) {
                 throw new ApiError(403, 'Page is outside current folder scope');
               }
-              const page = await requirePage(id);
+              const page = await requirePage(id, auth);
               const saved = await history.version(id, targetRef, auth.role === 'agent' ? auth.entityId : undefined);
               const restoreNote = requestedNote || (saved.version.label ? `Restored from ${saved.version.label}` : '');
               return {
@@ -3181,21 +3263,21 @@ const http = createServer(async (req, res) => {
           }));
           return json(res, 200, { page: result.page, revision: result.revision, version: result.version });
         }
-        if (resource === 'pages' && parts.length === 2 && req.method === 'GET') return json(res, 200, { page: await requirePage(id) });
+        if (resource === 'pages' && parts.length === 2 && req.method === 'GET') return json(res, 200, { page: await requirePage(id, auth) });
         if (resource === 'pages' && parts.length === 2 && req.method === 'DELETE') {
           if (!isWorkspaceMember) throw new ApiError(403, 'Admin authentication required');
           await deletePage(id);
           return send(res, 204, '');
         }
         if (resource === 'pages' && parts.length === 2 && req.method === 'PATCH') {
-          await requirePage(id);
+          await requirePage(id, auth);
           const body = await readJson(req, 4096); fields(body, ['entityId', 'path'], ['entityId']);
           const path = body.path ?? (body.entityId === null ? id : catalog.location(id).path);
           const target = body.entityId === null ? { entityId: null, path } : catalog.fileLocation(body.entityId, path);
           if (target.entityId === null) await requireRootNameFree(target.path, id);
           const move = await catalog.movePage(id, target.entityId, target.path);
           if (move.moved) await history.snapshot(`Move page ${id}`);
-          return json(res, 200, { page: await requirePage(id) });
+          return json(res, 200, { page: await requirePage(id, auth) });
         }
         if (resource === 'pages' && parts.length === 2 && req.method === 'PUT') {
           canonicalFilename(id);
@@ -3203,6 +3285,7 @@ const http = createServer(async (req, res) => {
           if (ifNoneMatch && await readPage(id)) throw new ApiError(409, 'A page with this name already exists');
           const body = await readJson(req, 12 * 1024 * 1024); fields(body, ['html', 'entityId', 'note'], ['html']);
           const result = requireRender(await renderQueued({ ...body, filename: id }, true, undefined, null, null, '', {
+            auth,
             async preflight() {
               if (ifNoneMatch && await readPage(id)) throw new ApiError(409, 'A page with this name already exists');
               return {};
@@ -3245,7 +3328,7 @@ const http = createServer(async (req, res) => {
       if (req.url?.startsWith('/api/') || req.url?.startsWith('/mcp')) {
         json(res, status, error instanceof ApiError && error.details ? { error: message, ...error.details } : { error: message });
       }
-      else send(res, status, message);
+      else send(res, status, req.method === 'HEAD' ? '' : message);
     }
     else res.end();
   }

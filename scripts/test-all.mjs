@@ -67,7 +67,7 @@ function listTestContainers() {
     const out = execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     return new Set(
       out.split('\n').map(s => s.trim()).filter(name =>
-        /^ve-(?:wiki|comments|events-accounts|skills-ui|delete|original|organize|skills|concurrency|wrapper)-(?:check|test)-/.test(name),
+        /^ve-(?:wiki|comments|events-accounts|skills-ui|delete|original|organize|skills|page-urls|concurrency|wrapper)-(?:check|test)-/.test(name),
       ),
     );
   } catch {
@@ -89,6 +89,7 @@ async function buildSuites(opts, scratchDir) {
     VE_VERIFY_IMAGE: opts.image,
     VE_ANCHORS_IMAGE: opts.image,
     VE_SKILLS_IMAGE: opts.image,
+    VE_PAGE_URLS_IMAGE: opts.image,
     VE_HISTORY_IMAGE: opts.image,
     VE_WIKI_IMAGE: opts.image,
     VE_ORGANIZE_IMAGE: opts.image,
