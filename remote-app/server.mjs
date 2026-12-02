@@ -1389,6 +1389,117 @@ function entityPathLabel(entityId, path = '', visited = new Set()) {
   const prefix = entity.parent ? entityPathLabel(entity.parent.entityId, entity.parent.path, visited) : '';
   return [prefix, entity.name, path].filter(Boolean).join(' / ');
 }
+function isTruthyFlag(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+function isMovedPathForceAllowed(url, req) {
+  return isTruthyFlag(url.searchParams.get('force')) || isTruthyFlag(req.headers['x-ve-allow-moved-path']);
+}
+async function resolveActiveMovedPath(id, relPath) {
+  const moved = catalog.resolveMovedPath(id, relPath);
+  if (!moved) return null;
+  if (!await readPage(moved.filename)) return null;
+  return moved;
+}
+function movedPathConflictError(id, relPath, moved, auth) {
+  if (moved.inScope && moved.scopedToPath !== null) {
+    return new ApiError(
+      409,
+      `Path "${relPath}" was moved to "${moved.scopedToPath}" (${moved.movedAt}). Refusing to create a duplicate page at the old path. PUT to "${moved.scopedToPath}" instead, or pass ?force=1 if you intentionally want a new page at the old path.`,
+      {
+        code: 'PATH_MOVED',
+        oldPath: relPath,
+        movedTo: moved.scopedToPath,
+        movedAt: moved.movedAt,
+        filename: moved.filename,
+        sameEntity: true,
+      },
+    );
+  }
+  const canSeeGlobal = auth.role === 'admin' || auth.role === 'user';
+  if (canSeeGlobal) {
+    const locationHint = moved.toEntityId !== null
+      ? `entity "${moved.toEntityId}" at "${moved.toPath}"`
+      : `Root at "${moved.toPath}"`;
+    const putHint = moved.toEntityId !== null
+      ? `PUT to "/api/entities/${moved.toEntityId}/files/${moved.toPath}"`
+      : `update via "/api/pages/${moved.filename}"`;
+    return new ApiError(
+      409,
+      `Path "${relPath}" was moved to ${locationHint} (${moved.movedAt}). Refusing to create a duplicate page at the old path. ${putHint} instead, or pass ?force=1 if you intentionally want a new page at the old path.`,
+      {
+        code: 'PATH_MOVED',
+        oldPath: relPath,
+        toEntityId: moved.toEntityId,
+        movedTo: moved.toPath,
+        movedAt: moved.movedAt,
+        filename: moved.filename,
+        sameEntity: false,
+      },
+    );
+  }
+  return new ApiError(
+    409,
+    `Path "${relPath}" was moved outside this folder scope (${moved.movedAt}). Refusing to create a duplicate page at the old path. Inspect GET /api/entities/${id}/tree or pass ?force=1 if you intentionally want a new page at the old path.`,
+    {
+      code: 'PATH_MOVED',
+      oldPath: relPath,
+      movedAt: moved.movedAt,
+      sameEntity: false,
+      inScope: false,
+    },
+  );
+}
+async function fileNotFoundError(id, relPath, auth) {
+  const moved = await resolveActiveMovedPath(id, relPath);
+  if (!moved) return new ApiError(404, 'File not found');
+  if (moved.inScope && moved.scopedToPath !== null) {
+    return new ApiError(
+      404,
+      `File not found: "${relPath}" was moved to "${moved.scopedToPath}" (${moved.movedAt}).`,
+      {
+        code: 'PATH_MOVED',
+        oldPath: relPath,
+        movedTo: moved.scopedToPath,
+        movedAt: moved.movedAt,
+        filename: moved.filename,
+        sameEntity: true,
+      },
+    );
+  }
+  const canSeeGlobal = auth.role === 'admin' || auth.role === 'user' || auth.role === 'viewer';
+  if (canSeeGlobal) {
+    const locationHint = moved.toEntityId !== null
+      ? `entity "${moved.toEntityId}" at "${moved.toPath}"`
+      : `Root at "${moved.toPath}"`;
+    return new ApiError(
+      404,
+      `File not found: "${relPath}" was moved to ${locationHint} (${moved.movedAt}).`,
+      {
+        code: 'PATH_MOVED',
+        oldPath: relPath,
+        toEntityId: moved.toEntityId,
+        movedTo: moved.toPath,
+        movedAt: moved.movedAt,
+        filename: moved.filename,
+        sameEntity: false,
+      },
+    );
+  }
+  return new ApiError(
+    404,
+    `File not found: "${relPath}" was moved outside this folder scope (${moved.movedAt}).`,
+    {
+      code: 'PATH_MOVED',
+      oldPath: relPath,
+      movedAt: moved.movedAt,
+      sameEntity: false,
+      inScope: false,
+    },
+  );
+}
 
 // Run the unmodified official package's stdio server; one process multiplexes independent MCP calls.
 const upstream = new Client({ name: 'visual-explainer-webui-bridge', version: bridgeVersion });
@@ -1678,7 +1789,7 @@ async function cleanupNewRenderArtifacts(filename) {
   }
 }
 
-async function renderQueued(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }, location = null, sourceBytes = null, note = '', { preflight = null } = {}) {
+async function renderQueued(args, apiFilename = false, params = { name: 'visual_explainer_render_html' }, location = null, sourceBytes = null, note = '', { preflight = null, commitCheck = null } = {}) {
   return runRender(async () => {
     // Step 1 (inside catalog.run, ~1ms): validate filename/location/collisions before Chromium runs.
     const prep = await catalog.run(async () => {
@@ -1739,6 +1850,7 @@ async function renderQueued(args, apiFilename = false, params = { name: 'visual_
         const logical = prep.targetLocation?.path
           ?? (assigned === null && catalog.assignment(filename) !== null ? filename : catalog.location(filename).path);
         try {
+          if (commitCheck && !prep.before) await commitCheck();
           if (assigned !== null) catalog.entity(assigned);
           if (!prep.before) logicalPath(logical, true);
           if (assigned === null) await requireRootNameFree(logical, filename);
@@ -1985,7 +2097,7 @@ const http = createServer(async (req, res) => {
         if (rawPath) {
           path = logicalPath(rawPath, true);
           filename = catalog.find(id, path);
-          if (!filename) throw new ApiError(404, 'File not found');
+          if (!filename) throw await fileNotFoundError(id, path, auth);
           await requirePage(filename);
         }
         const subTarget = {
@@ -2662,7 +2774,7 @@ const http = createServer(async (req, res) => {
           const filename = catalog.find(id, path);
           const location = catalog.fileLocation(id, path);
           if (req.method === 'GET') {
-            if (!filename) throw new ApiError(404, 'File not found');
+            if (!filename) throw await fileNotFoundError(id, path, auth);
             await requirePage(filename);
             const bytes = await readSource(filename) ?? await regularBytes(filename);
             res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
@@ -2672,6 +2784,7 @@ const http = createServer(async (req, res) => {
           }
           if (req.method === 'PUT') {
             const ifNoneMatch = req.headers['if-none-match'] === '*';
+            const allowMovedPath = isMovedPathForceAllowed(url, req);
             if (ifNoneMatch && filename) throw new ApiError(409, 'A page with this name already exists');
             if (!/^text\/html(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?\s*$/i.test(req.headers['content-type'] ?? '')) throw new ApiError(415, 'Use Content-Type: text/html; charset=utf-8');
             const bytes = await readBody(req, 12 * 1024 * 1024, true);
@@ -2679,18 +2792,33 @@ const http = createServer(async (req, res) => {
             try { html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
             catch { throw new ApiError(400, 'HTML must be valid UTF-8'); }
             const note = cleanNote(url.searchParams.get('note') ?? req.headers['x-ve-note']);
+            if (!filename && !allowMovedPath) {
+              const moved = await resolveActiveMovedPath(id, path);
+              if (moved) throw movedPathConflictError(id, path, moved, auth);
+            }
             touchWorkingForAuth(auth);
             const result = requireRender(await renderQueued({ filename: `${randomUUID()}.html`, html }, true, undefined, location, bytes, note, {
-              preflight() {
+              async preflight() {
                 catalog.entity(id);
                 const currentFilename = catalog.find(id, path);
                 const currentLocation = catalog.fileLocation(id, path);
                 if (ifNoneMatch && currentFilename) throw new ApiError(409, 'A page with this name already exists');
+                if (!currentFilename && !allowMovedPath) {
+                  const moved = await resolveActiveMovedPath(id, path);
+                  if (moved) throw movedPathConflictError(id, path, moved, auth);
+                }
                 return {
                   args: { filename: currentFilename ?? `${randomUUID()}.html`, html },
                   location: currentLocation,
                   extra: { existed: Boolean(currentFilename) },
                 };
+              },
+              async commitCheck() {
+                if (allowMovedPath) return;
+                if (!catalog.find(id, path)) {
+                  const moved = await resolveActiveMovedPath(id, path);
+                  if (moved) throw movedPathConflictError(id, path, moved, auth);
+                }
               },
             }));
             return json(res, result.extra?.existed ? 200 : 201, {
@@ -2701,7 +2829,7 @@ const http = createServer(async (req, res) => {
             });
           }
           if (req.method === 'PATCH') {
-            if (!filename) throw new ApiError(404, 'File not found');
+            if (!filename) throw await fileNotFoundError(id, path, auth);
             await requirePage(filename);
             const body = await readJson(req, 4096); fields(body, ['path'], ['path']);
             logicalPath(body.path, true);
@@ -2717,7 +2845,7 @@ const http = createServer(async (req, res) => {
           if (!rawPath) throw new ApiError(400, 'path query parameter is required');
           const path = logicalPath(rawPath, true);
           const filename = catalog.find(id, path);
-          if (!filename) throw new ApiError(404, 'File not found');
+          if (!filename) throw await fileNotFoundError(id, path, auth);
           const page = await requirePage(filename);
           const bytes = await regularBytes(filename);
           if (bytes === null) throw new ApiError(404, 'Page not found');
@@ -2731,7 +2859,7 @@ const http = createServer(async (req, res) => {
           if (!rawPath) throw new ApiError(400, 'path query parameter is required');
           const path = logicalPath(rawPath, true);
           const filename = catalog.find(id, path);
-          if (!filename) throw new ApiError(404, 'File not found');
+          if (!filename) throw await fileNotFoundError(id, path, auth);
           const page = await requirePage(filename);
           const entity = auth.role === 'agent' ? auth.entityId : undefined;
           const versions = (await history.versions(filename, entity)).map(version => exposeVersion(filename, version));
@@ -2746,7 +2874,7 @@ const http = createServer(async (req, res) => {
             if (rawPath) {
               const path = logicalPath(rawPath, true);
               const filename = catalog.find(id, path);
-              if (!filename) throw new ApiError(404, 'File not found');
+              if (!filename) throw await fileNotFoundError(id, path, auth);
               const page = scopedPage(await requirePage(filename), id);
               const latest = await history.latestVersion(filename);
               const currentVersion = latest ? { number: latest.version, label: latest.label, revision: latest.revision, note: latest.note } : null;
@@ -2776,7 +2904,7 @@ const http = createServer(async (req, res) => {
             fields(body, ['path', 'body', 'where', 'replyTo', 'version', 'revision', 'authorName'], ['path', 'body']);
             const path = logicalPath(body.path, true);
             const filename = catalog.find(id, path);
-            if (!filename) throw new ApiError(404, 'File not found');
+            if (!filename) throw await fileNotFoundError(id, path, auth);
             const page = await requirePage(filename);
             const actor = commentActor(body.authorName, auth);
             if (body.replyTo !== undefined) {
@@ -2822,8 +2950,9 @@ const http = createServer(async (req, res) => {
             fields(body, parts[4] === 'resolve' ? ['path', 'note', 'authorName'] : ['path'], []);
             let filename;
             if (body.path) {
-              filename = catalog.find(id, logicalPath(body.path, true));
-              if (!filename) throw new ApiError(404, 'File not found');
+              const relPath = logicalPath(body.path, true);
+              filename = catalog.find(id, relPath);
+              if (!filename) throw await fileNotFoundError(id, relPath, auth);
             } else {
               const existing = comments.getThread(threadId);
               filename = existing.filename;

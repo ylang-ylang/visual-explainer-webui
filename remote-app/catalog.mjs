@@ -120,7 +120,8 @@ export async function createCatalog(outputDir) {
   await mkdir(outputDir, { recursive: true });
   if (await realpath(outputDir) !== outputDir) throw new Error('Output directory must not contain symlinks');
   const path = join(outputDir, '.entities.json');
-  let entities = new Map(), pages = new Map(), directories = new Map();
+  const MAX_MOVED_PATHS_PER_ENTITY = 500;
+  let entities = new Map(), pages = new Map(), directories = new Map(), movedPaths = new Map();
   let migration = false;
   let migrationBytes;
 
@@ -183,7 +184,7 @@ export async function createCatalog(outputDir) {
       const bytes = await readFile(path, 'utf8');
       const data = JSON.parse(bytes);
       if (!object(data) || ![1, 2, 3].includes(data.version) || !Array.isArray(data.entities) || !object(data.pages) ||
-          Object.keys(data).some(key => !['version', 'entities', 'pages', ...(data.version >= 2 ? ['folders'] : [])].includes(key)) ||
+          Object.keys(data).some(key => !['version', 'entities', 'pages', ...(data.version >= 2 ? ['folders'] : []), ...(data.version >= 3 ? ['movedPaths'] : [])].includes(key)) ||
           (data.version >= 2 && !object(data.folders))) throw new Error('Invalid schema');
       for (const entry of data.entities) {
         if (!object(entry) || Object.keys(entry).sort().join(',') !== (data.version === 3 ? 'createdAt,id,name,parent,updatedAt' : 'createdAt,id,name,updatedAt') ||
@@ -194,6 +195,7 @@ export async function createCatalog(outputDir) {
             entityId(parent.entityId) !== parent.entityId || (parent.path !== '' && logicalPath(parent.path) !== parent.path))) throw new Error('Invalid parent');
         entities.set(entry.id, { ...entry, parent });
         directories.set(entry.id, new Set());
+        movedPaths.set(entry.id, new Map());
       }
       for (const [filename, value] of Object.entries(data.pages)) {
         pageFilename(filename);
@@ -209,6 +211,25 @@ export async function createCatalog(outputDir) {
         for (const [id, paths] of Object.entries(data.folders)) {
           if (!entities.has(id) || !Array.isArray(paths) || new Set(paths).size !== paths.length) throw new Error('Invalid folders');
           directories.set(id, new Set(paths.map(value => logicalPath(value))));
+        }
+      }
+      if (data.version >= 3 && Object.hasOwn(data, 'movedPaths')) {
+        if (!object(data.movedPaths)) throw new Error('Invalid movedPaths');
+        for (const [id, entries] of Object.entries(data.movedPaths)) {
+          if (!entities.has(id) || !object(entries)) throw new Error('Invalid movedPaths');
+          const targetMap = movedPaths.get(id);
+          for (const [oldPath, entry] of Object.entries(entries)) {
+            if (logicalPath(oldPath, true) !== oldPath || !object(entry) ||
+                Object.keys(entry).sort().join(',') !== 'filename,movedAt,toEntityId,toPath' ||
+                pageFilename(entry.filename) !== entry.filename ||
+                (entry.toEntityId !== null && !entities.has(entityId(entry.toEntityId))) ||
+                !timestamp(entry.movedAt)) throw new Error('Invalid movedPaths entry');
+            if (entry.toEntityId === null && entry.toPath === entry.filename) pageFilename(entry.toPath);
+            else logicalPath(entry.toPath, true);
+            if (entry.toEntityId === null && entry.toPath.includes('/')) throw new Error('Invalid movedPaths entry');
+            targetMap.set(oldPath, { ...entry });
+          }
+          pruneMovedMap(targetMap);
         }
       }
       for (const entry of pages.values()) if (entry.entityId !== null) for (const parent of parents(entry.path)) directories.get(entry.entityId).add(parent);
@@ -228,20 +249,126 @@ export async function createCatalog(outputDir) {
     }
   }
   let queue = Promise.resolve();
-  async function persist(nextEntities, nextPages, nextDirectories) {
+  function pruneMovedMap(entries) {
+    if (entries.size <= MAX_MOVED_PATHS_PER_ENTITY) return;
+    const ordered = [...entries.entries()].map(([oldPath, entry], index) => ({
+      oldPath,
+      time: Date.parse(entry.movedAt),
+      index,
+    }));
+    ordered.sort((a, b) => (a.time - b.time) || (a.index - b.index));
+    const excess = ordered.length - MAX_MOVED_PATHS_PER_ENTITY;
+    for (let i = 0; i < excess; i++) entries.delete(ordered[i].oldPath);
+  }
+  const copyMovedPaths = () => new Map(
+    [...movedPaths].map(([id, entries]) => [
+      id,
+      new Map([...entries].map(([oldPath, entry]) => [oldPath, { ...entry }])),
+    ]),
+  );
+  function ensureMovedMap(nextMoved, id) {
+    let entries = nextMoved.get(id);
+    if (!entries) {
+      entries = new Map();
+      nextMoved.set(id, entries);
+    }
+    return entries;
+  }
+  function collectAnchorMoved(parentEntityId, oldPrefix, anchorId, baseEntities, basePages) {
+    const records = [];
+    for (const [pFilename, pEntry] of basePages) {
+      if (pEntry.entityId === null) continue;
+      const relInAnchor = scopePath(baseEntities, anchorId, pEntry.entityId, pEntry.path);
+      if (relInAnchor === null) continue;
+      records.push({
+        fromEntityId: parentEntityId,
+        fromPath: combine(oldPrefix, relInAnchor),
+        toEntityId: pEntry.entityId,
+        toPath: pEntry.path,
+        filename: pFilename,
+      });
+    }
+    return records;
+  }
+  function applyMovedPaths(nextMoved, nextPages, {
+    moved = [],
+    chainTargets = new Map(),
+    occupied = [],
+    occupiedPrefixes = [],
+    now = new Date().toISOString(),
+  } = {}) {
+    if (chainTargets.size > 0) {
+      for (const entries of nextMoved.values()) {
+        for (const [oldPath, entry] of [...entries]) {
+          if (!chainTargets.has(entry.filename)) continue;
+          const dest = chainTargets.get(entry.filename);
+          entries.delete(oldPath);
+          entries.set(oldPath, {
+            toEntityId: dest.entityId,
+            toPath: dest.path,
+            filename: entry.filename,
+            movedAt: now,
+          });
+        }
+      }
+    }
+    for (const item of moved) {
+      if (item.fromEntityId === null) continue;
+      if (item.fromEntityId === item.toEntityId && item.fromPath === item.toPath) continue;
+      const entries = ensureMovedMap(nextMoved, item.fromEntityId);
+      entries.delete(item.fromPath);
+      entries.set(item.fromPath, {
+        toEntityId: item.toEntityId,
+        toPath: item.toPath,
+        filename: item.filename,
+        movedAt: now,
+      });
+    }
+    for (const item of occupied) {
+      if (item.entityId !== null) nextMoved.get(item.entityId)?.delete(item.path);
+    }
+    for (const item of occupiedPrefixes) {
+      if (item.entityId === null || !item.prefix) continue;
+      const entries = nextMoved.get(item.entityId);
+      if (!entries) continue;
+      for (const oldPath of [...entries.keys()]) {
+        if (inside(oldPath, item.prefix)) entries.delete(oldPath);
+      }
+    }
+    for (const [ownerId, entries] of nextMoved) {
+      for (const [oldPath, entry] of [...entries]) {
+        if (ownerId === entry.toEntityId && oldPath === entry.toPath) entries.delete(oldPath);
+      }
+    }
+    for (const pageEntry of nextPages.values()) {
+      if (pageEntry.entityId !== null) nextMoved.get(pageEntry.entityId)?.delete(pageEntry.path);
+    }
+    for (const entries of nextMoved.values()) pruneMovedMap(entries);
+  }
+  async function persist(nextEntities, nextPages, nextDirectories, nextMoved = movedPaths) {
     const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    const serializedMovedPaths = Object.fromEntries(
+      [...nextMoved]
+        .filter(([, entries]) => entries.size > 0)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, entries]) => [
+          id,
+          Object.fromEntries([...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+        ]),
+    );
     try {
       await writeFile(temporary, JSON.stringify({
         version: 3, entities: [...nextEntities.values()], pages: Object.fromEntries(nextPages),
         folders: Object.fromEntries([...nextDirectories].map(([id, paths]) => [id, [...paths].sort()])),
+        ...(Object.keys(serializedMovedPaths).length ? { movedPaths: serializedMovedPaths } : {}),
       }) + '\n', { flag: 'wx', mode: 0o600 });
       await rename(temporary, path);
-      entities = nextEntities; pages = nextPages; directories = nextDirectories;
+      entities = nextEntities; pages = nextPages; directories = nextDirectories; movedPaths = nextMoved;
     } finally { await rm(temporary, { force: true }).catch(() => console.error('Catalog temporary cleanup failed')); }
   }
   if (migration) {
     await writeFile(join(outputDir, `.entities.pre-v3.${randomUUID()}.backup.json`), migrationBytes, { flag: 'wx', mode: 0o600 });
-    await persist(entities, pages, directories);
+    await persist(entities, pages, directories, movedPaths);
   }
   const copyDirectories = () => new Map([...directories].map(([id, paths]) => [id, new Set(paths)]));
   const addParents = (next, id, path) => { if (id !== null) for (const parent of parents(path)) next.get(id).add(parent); };
@@ -315,6 +442,35 @@ export async function createCatalog(outputDir) {
       const found = this.fileLocation(id, path);
       return [...pages].find(([, entry]) => entry.entityId === found.entityId && entry.path === found.path)?.[0] ?? null;
     },
+    resolveMovedPath(id, path) {
+      const found = this.fileLocation(id, path);
+      if ([...pages.values()].some(entry => entry.entityId === found.entityId && entry.path === found.path)) return null;
+      const entry = movedPaths.get(found.entityId)?.get(found.path);
+      if (!entry) return null;
+      const current = pages.get(entry.filename);
+      if (!current || current.entityId !== entry.toEntityId || current.path !== entry.toPath) return null;
+      if (entry.toEntityId !== null && !entities.has(entry.toEntityId)) return null;
+      const scopedToPath = entry.toEntityId === null ? null : this.relative(id, entry.toEntityId, entry.toPath);
+      return {
+        oldPath: path,
+        fromEntityId: found.entityId,
+        fromPath: found.path,
+        toEntityId: entry.toEntityId,
+        toPath: entry.toPath,
+        scopedToPath,
+        inScope: scopedToPath !== null,
+        filename: entry.filename,
+        movedAt: entry.movedAt,
+      };
+    },
+    async clearMovedPath(id, path) {
+      const found = this.fileLocation(id, path);
+      if (!movedPaths.get(found.entityId)?.has(found.path)) return false;
+      const nextMoved = copyMovedPaths();
+      nextMoved.get(found.entityId).delete(found.path);
+      await persist(entities, pages, directories, nextMoved);
+      return true;
+    },
     validateLocation(filename, id, path) {
       pageFilename(filename);
       if (id !== null) this.entity(id);
@@ -332,9 +488,9 @@ export async function createCatalog(outputDir) {
       if (entities.has(id)) throw new ApiError(409, 'Entity already exists');
       rootCollision(name);
       const now = new Date().toISOString(), entry = { id, name, parent: null, createdAt: now, updatedAt: now };
-      const next = new Map(entities), folders = copyDirectories();
-      next.set(id, entry); folders.set(id, new Set());
-      await persist(next, pages, folders);
+      const next = new Map(entities), folders = copyDirectories(), nextMoved = copyMovedPaths();
+      next.set(id, entry); folders.set(id, new Set()); nextMoved.set(id, new Map());
+      await persist(next, pages, folders, nextMoved);
       return copyEntity(entry);
     },
     async rename(id, name) {
@@ -343,29 +499,59 @@ export async function createCatalog(outputDir) {
       if (!entry.parent) rootCollision(name, id);
       const renamed = { ...entry, name, updatedAt: new Date().toISOString() }, next = new Map(entities);
       next.set(id, renamed); check(next, pages, directories);
-      await persist(next, pages, directories); return copyEntity(renamed);
+      const nextMoved = copyMovedPaths();
+      if (entry.parent) {
+        const oldPrefix = combine(entry.parent.path, entry.name);
+        const newPrefix = combine(entry.parent.path, name);
+        const movedRecords = collectAnchorMoved(entry.parent.entityId, oldPrefix, id, entities, pages);
+        applyMovedPaths(nextMoved, pages, {
+          moved: movedRecords,
+          occupiedPrefixes: [{ entityId: entry.parent.entityId, prefix: newPrefix }],
+        });
+      }
+      await persist(next, pages, directories, nextMoved); return copyEntity(renamed);
     },
     async remove(id, actualPages) {
       this.entity(id);
       if (actualPages.some(page => this.inScope(id, page.entityId)) || directories.get(id).size ||
           [...entities.values()].some(entry => entry.parent?.entityId === id)) throw new ApiError(409, 'Entity is not empty');
-      const nextEntities = new Map(entities), nextDirectories = copyDirectories();
-      nextEntities.delete(id); nextDirectories.delete(id);
-      await persist(nextEntities, new Map([...pages].filter(([, entry]) => entry.entityId !== id)), nextDirectories);
+      const nextEntities = new Map(entities), nextDirectories = copyDirectories(), nextMoved = copyMovedPaths();
+      nextEntities.delete(id); nextDirectories.delete(id); nextMoved.delete(id);
+      for (const entries of nextMoved.values()) {
+        for (const [oldPath, entry] of [...entries]) {
+          if (entry.toEntityId === id) entries.delete(oldPath);
+        }
+      }
+      await persist(nextEntities, new Map([...pages].filter(([, entry]) => entry.entityId !== id)), nextDirectories, nextMoved);
     },
     async assign(filename, id, path = id === null && this.assignment(filename) !== null ? filename : this.location(filename).path) {
       this.validateLocation(filename, id, path);
+      const hadPage = pages.has(filename);
       const old = this.location(filename);
-      if (old.entityId === id && old.path === path && pages.has(filename)) return;
-      const next = new Map(pages), folders = copyDirectories();
+      if (old.entityId === id && old.path === path && hadPage) return;
+      const next = new Map(pages), folders = copyDirectories(), nextMoved = copyMovedPaths();
       next.set(filename, { entityId: id, path }); addParents(folders, id, path);
       if (old.entityId !== null && old.path.includes('/')) {
         pruneEmptyPairedDirs(entities, next, folders, old.entityId, old.path.slice(0, old.path.lastIndexOf('/')));
       }
-      await persist(entities, next, folders);
+      const chainTargets = new Map();
+      const movedRecords = [];
+      if (hadPage) {
+        chainTargets.set(filename, { entityId: id, path });
+        if (old.entityId !== null) {
+          movedRecords.push({ fromEntityId: old.entityId, fromPath: old.path, toEntityId: id, toPath: path, filename });
+        }
+      }
+      applyMovedPaths(nextMoved, next, {
+        moved: movedRecords,
+        chainTargets,
+        occupied: id !== null ? [{ entityId: id, path }] : [],
+      });
+      await persist(entities, next, folders, nextMoved);
     },
     async movePage(filename, targetEntityId, targetPath, scope = undefined) {
       pageFilename(filename);
+      const hadPage = pages.has(filename);
       const old = this.location(filename);
       if (targetEntityId !== null) this.entity(targetEntityId);
       if (targetEntityId === null && targetPath === filename) pageFilename(targetPath);
@@ -374,7 +560,7 @@ export async function createCatalog(outputDir) {
       if (scope !== undefined && (!this.inScope(scope, old.entityId) || !this.inScope(scope, targetEntityId))) {
         throw new ApiError(403, 'Move is outside folder scope');
       }
-      if (old.entityId === targetEntityId && old.path === targetPath && pages.has(filename)) {
+      if (old.entityId === targetEntityId && old.path === targetPath && hadPage) {
         return { moved: false, filename, entityId: targetEntityId, path: targetPath };
       }
       const fromStem = pageStem(old.path);
@@ -392,7 +578,7 @@ export async function createCatalog(outputDir) {
       );
       if (!hasWikiChildren) {
         this.validateLocation(filename, targetEntityId, targetPath);
-        const nextPages = new Map(pages), nextDirectories = copyDirectories();
+        const nextPages = new Map(pages), nextDirectories = copyDirectories(), nextMoved = copyMovedPaths();
         nextPages.set(filename, { entityId: targetEntityId, path: targetPath });
         addParents(nextDirectories, targetEntityId, targetPath);
         if (old.entityId !== null) {
@@ -404,7 +590,16 @@ export async function createCatalog(outputDir) {
           pruneEmptyPairedDirs(entities, nextPages, nextDirectories, old.entityId, oldDir);
         }
         check(entities, nextPages, nextDirectories);
-        await persist(entities, nextPages, nextDirectories);
+        const chainTargets = new Map([[filename, { entityId: targetEntityId, path: targetPath }]]);
+        const movedRecords = (hadPage && old.entityId !== null)
+          ? [{ fromEntityId: old.entityId, fromPath: old.path, toEntityId: targetEntityId, toPath: targetPath, filename }]
+          : [];
+        applyMovedPaths(nextMoved, nextPages, {
+          moved: movedRecords,
+          chainTargets,
+          occupied: targetEntityId !== null ? [{ entityId: targetEntityId, path: targetPath }] : [],
+        });
+        await persist(entities, nextPages, nextDirectories, nextMoved);
         return { moved: true, filename, entityId: targetEntityId, path: targetPath };
       }
       if (targetEntityId === null) {
@@ -422,14 +617,27 @@ export async function createCatalog(outputDir) {
       const nextEntities = new Map(entities);
       const nextPages = new Map(pages);
       const nextDirectories = copyDirectories();
+      const nextMoved = copyMovedPaths();
+      const chainTargets = new Map();
+      const movedRecords = [];
+      const occupied = [];
+      const occupiedPrefixes = [];
       const replace = value => combine(toStem, value.slice(fromStem.length).replace(/^\//, ''));
       nextPages.set(filename, { entityId: targetEntityId, path: targetPath });
       addParents(nextDirectories, targetEntityId, targetPath);
+      chainTargets.set(filename, { entityId: targetEntityId, path: targetPath });
+      if (hadPage && old.entityId !== null) {
+        movedRecords.push({ fromEntityId: old.entityId, fromPath: old.path, toEntityId: targetEntityId, toPath: targetPath, filename });
+      }
+      occupied.push({ entityId: targetEntityId, path: targetPath });
       for (const [childFilename, entry] of pages) {
         if (childFilename !== filename && entry.entityId === old.entityId && entry.path.startsWith(fromStem + '/')) {
           const replaced = logicalPath(replace(entry.path), true);
           nextPages.set(childFilename, { entityId: targetEntityId, path: replaced });
           addParents(nextDirectories, targetEntityId, replaced);
+          chainTargets.set(childFilename, { entityId: targetEntityId, path: replaced });
+          movedRecords.push({ fromEntityId: old.entityId, fromPath: entry.path, toEntityId: targetEntityId, toPath: replaced, filename: childFilename });
+          occupied.push({ entityId: targetEntityId, path: replaced });
         }
       }
       for (const folder of directories.get(old.entityId)) {
@@ -443,6 +651,8 @@ export async function createCatalog(outputDir) {
         if (entry.parent?.entityId === old.entityId && inside(entry.parent.path, fromStem)) {
           const replacedParentPath = replace(entry.parent.path);
           if (replacedParentPath) logicalPath(replacedParentPath);
+          movedRecords.push(...collectAnchorMoved(old.entityId, combine(entry.parent.path, entry.name), entry.id, entities, pages));
+          occupiedPrefixes.push({ entityId: targetEntityId, prefix: combine(replacedParentPath, entry.name) });
           nextEntities.set(entry.id, {
             ...entry,
             parent: { entityId: targetEntityId, path: replacedParentPath },
@@ -457,20 +667,26 @@ export async function createCatalog(outputDir) {
       const oldDir = old.path.includes('/') ? old.path.slice(0, old.path.lastIndexOf('/')) : '';
       pruneEmptyPairedDirs(nextEntities, nextPages, nextDirectories, old.entityId, oldDir);
       check(nextEntities, nextPages, nextDirectories);
-      await persist(nextEntities, nextPages, nextDirectories);
+      applyMovedPaths(nextMoved, nextPages, { moved: movedRecords, chainTargets, occupied, occupiedPrefixes });
+      await persist(nextEntities, nextPages, nextDirectories, nextMoved);
       return { moved: true, filename, entityId: targetEntityId, path: targetPath };
     },
     async forgetPage(filename) {
       pageFilename(filename);
       const old = pages.get(filename);
-      const next = new Map(pages), nextDirectories = copyDirectories();
+      const next = new Map(pages), nextDirectories = copyDirectories(), nextMoved = copyMovedPaths();
       next.delete(filename);
+      for (const entries of nextMoved.values()) {
+        for (const [oldPath, entry] of [...entries]) {
+          if (entry.filename === filename) entries.delete(oldPath);
+        }
+      }
       // Removing a diagram never removes ordinary containing folders or scope anchors,
       // only an empty Wiki-paired container directory whose sibling page still exists.
       if (old?.entityId !== null && old?.path?.includes('/')) {
         pruneEmptyPairedDirs(entities, next, nextDirectories, old.entityId, old.path.slice(0, old.path.lastIndexOf('/')));
       }
-      await persist(entities, next, nextDirectories);
+      await persist(entities, next, nextDirectories, nextMoved);
     },
     async createFolder(id, path) {
       const requestedPath = path;
@@ -478,7 +694,10 @@ export async function createCatalog(outputDir) {
       id = target.entityId; path = target.path;
       if (!path || directories.get(id).has(path)) throw new ApiError(409, 'Folder already exists');
       const next = copyDirectories(); next.get(id).add(path); addParents(next, id, path);
-      check(entities, pages, next); await persist(entities, pages, next); return { path: requestedPath };
+      check(entities, pages, next);
+      const nextMoved = copyMovedPaths();
+      nextMoved.get(id)?.delete(path);
+      await persist(entities, pages, next, nextMoved); return { path: requestedPath };
     },
     // The complete transformation is preflighted on copies and written with one
     // atomic catalog rename. No HTML/source files or credentials are rewritten.
@@ -530,13 +749,23 @@ export async function createCatalog(outputDir) {
       if (oldParent.entityId === target.entityId && oldParent.path === target.path && (anchor ? anchor.name : from.path.split('/').at(-1)) === name) {
         return { moved: false, entityId: anchor?.id ?? from.entityId, path: anchor ? '' : from.path };
       }
-      const nextEntities = new Map(entities), nextPages = new Map(pages), nextDirectories = copyDirectories();
+      const nextEntities = new Map(entities), nextPages = new Map(pages), nextDirectories = copyDirectories(), nextMoved = copyMovedPaths();
+      const chainTargets = new Map();
+      const movedRecords = [];
+      const occupied = [];
+      const occupiedPrefixes = [];
       if ((createParents || targetIsWikiPage) && target.entityId !== null && target.path) {
         nextDirectories.get(target.entityId).add(target.path);
         addParents(nextDirectories, target.entityId, target.path);
       }
       if (target.entityId === null) rootCollision(name, anchor?.id);
       if (anchor) {
+        if (anchor.parent) {
+          movedRecords.push(...collectAnchorMoved(anchor.parent.entityId, combine(anchor.parent.path, anchor.name), anchor.id, entities, pages));
+        }
+        if (target.entityId !== null) {
+          occupiedPrefixes.push({ entityId: target.entityId, prefix: combine(target.path, name) });
+        }
         nextEntities.set(anchor.id, { ...anchor, name, parent: target.entityId === null ? null : { ...target }, updatedAt: new Date().toISOString() });
       } else {
         if (target.entityId !== null && (directories.get(target.entityId).has(newPath) || [...entities.values()].some(entry => entry.parent?.entityId === target.entityId && combine(entry.parent.path, entry.name) === newPath))) throw new ApiError(409, 'Destination already exists');
@@ -544,11 +773,16 @@ export async function createCatalog(outputDir) {
           const now = new Date().toISOString(), id = randomUUID();
           nextEntities.set(id, { id, name: entityName(name), parent: null, createdAt: now, updatedAt: now });
           nextDirectories.set(id, new Set());
+          nextMoved.set(id, new Map());
           target = { entityId: id, path: '' };
         } else target = { entityId: target.entityId, path: newPath };
         const replace = value => combine(target.path, value.slice(from.path.length).replace(/^\//, ''));
         for (const [filename, entry] of pages) if (entry.entityId === from.entityId && inside(entry.path, from.path)) {
-          nextPages.set(filename, { entityId: target.entityId, path: replace(entry.path) });
+          const destPath = replace(entry.path);
+          nextPages.set(filename, { entityId: target.entityId, path: destPath });
+          chainTargets.set(filename, { entityId: target.entityId, path: destPath });
+          movedRecords.push({ fromEntityId: from.entityId, fromPath: entry.path, toEntityId: target.entityId, toPath: destPath, filename });
+          occupied.push({ entityId: target.entityId, path: destPath });
         }
         for (const folder of directories.get(from.entityId)) if (inside(folder, from.path)) {
           nextDirectories.get(from.entityId).delete(folder);
@@ -556,14 +790,18 @@ export async function createCatalog(outputDir) {
           if (replaced) nextDirectories.get(target.entityId).add(replaced);
         }
         for (const entry of entities.values()) if (entry.parent?.entityId === from.entityId && inside(entry.parent.path, from.path)) {
-          nextEntities.set(entry.id, { ...entry, parent: { entityId: target.entityId, path: replace(entry.parent.path) }, updatedAt: new Date().toISOString() });
+          const destParentPath = replace(entry.parent.path);
+          movedRecords.push(...collectAnchorMoved(from.entityId, combine(entry.parent.path, entry.name), entry.id, entities, pages));
+          occupiedPrefixes.push({ entityId: target.entityId, prefix: combine(destParentPath, entry.name) });
+          nextEntities.set(entry.id, { ...entry, parent: { entityId: target.entityId, path: destParentPath }, updatedAt: new Date().toISOString() });
         }
       }
       if (oldParent.entityId !== null && oldParent.path) {
         pruneEmptyPairedDirs(nextEntities, nextPages, nextDirectories, oldParent.entityId, oldParent.path);
       }
       check(nextEntities, nextPages, nextDirectories);
-      await persist(nextEntities, nextPages, nextDirectories);
+      applyMovedPaths(nextMoved, nextPages, { moved: movedRecords, chainTargets, occupied, occupiedPrefixes });
+      await persist(nextEntities, nextPages, nextDirectories, nextMoved);
       return { moved: true, entityId: anchor?.id ?? target.entityId, path: anchor ? '' : target.path };
     },
     async removeFolder(id, path) {

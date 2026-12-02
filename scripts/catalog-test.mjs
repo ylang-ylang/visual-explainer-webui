@@ -255,3 +255,154 @@ test('moving pages and folders under ANY folder-scoped leaf page creates Wiki hi
     assert.deepEqual(c.location('note.html'), { entityId: 'other', path: 'host/entity/page2/notes/item.html' });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('movedPaths tombstones track single, chain, Wiki, folder, anchor moves, cleanups, bounds, dangling entries, and reload persistence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 've-catalog-moved-paths-'));
+  try {
+    let c = await createCatalog(dir);
+    for (const id of ['dgl', 'other', 'sub', 'temp']) await c.create(id, id.toUpperCase());
+
+    // 1. Single page move A -> B
+    await c.assign('p1.html', 'dgl', 'dgl-entities/foo.html');
+    await c.movePage('p1.html', 'dgl', 'dgl-entities/issues/foo.html');
+    let m = c.resolveMovedPath('dgl', 'dgl-entities/foo.html');
+    assert.ok(m);
+    assert.equal(m.toEntityId, 'dgl');
+    assert.equal(m.toPath, 'dgl-entities/issues/foo.html');
+    assert.equal(m.scopedToPath, 'dgl-entities/issues/foo.html');
+    assert.equal(m.inScope, true);
+    assert.equal(m.filename, 'p1.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/issues/foo.html'), null);
+
+    // 2. Chain move A -> B -> C (same entity) and then C -> other/D (cross-entity)
+    await c.movePage('p1.html', 'dgl', 'dgl-entities/archive/foo.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/foo.html')?.toPath, 'dgl-entities/archive/foo.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/issues/foo.html')?.toPath, 'dgl-entities/archive/foo.html');
+
+    await c.movePage('p1.html', 'other', 'moved/foo.html');
+    m = c.resolveMovedPath('dgl', 'dgl-entities/foo.html');
+    assert.equal(m.toEntityId, 'other');
+    assert.equal(m.toPath, 'moved/foo.html');
+    assert.equal(m.scopedToPath, null);
+    assert.equal(m.inScope, false);
+
+    // 3. Move back other/D -> dgl/A clears tombstone at A while leaving other/D -> dgl/A
+    await c.movePage('p1.html', 'dgl', 'dgl-entities/foo.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/foo.html'), null);
+    assert.equal(c.resolveMovedPath('other', 'moved/foo.html')?.toEntityId, 'dgl');
+    assert.equal(c.resolveMovedPath('other', 'moved/foo.html')?.toPath, 'dgl-entities/foo.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/issues/foo.html')?.toPath, 'dgl-entities/foo.html');
+
+    // 4. Target-deleted cleanup via forgetPage clears all tombstones pointing to that filename
+    await c.movePage('p1.html', 'dgl', 'dgl-entities/deleted-target.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/foo.html')?.toPath, 'dgl-entities/deleted-target.html');
+    await c.forgetPage('p1.html');
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/foo.html'), null);
+    assert.equal(c.resolveMovedPath('dgl', 'dgl-entities/issues/foo.html'), null);
+    assert.equal(c.resolveMovedPath('other', 'moved/foo.html'), null);
+
+    // 5. Occupy cleanup via assign (force-write new page at old path)
+    await c.assign('p2.html', 'dgl', 'reuse/item.html');
+    await c.movePage('p2.html', 'dgl', 'reuse/relocated.html');
+    assert.equal(c.resolveMovedPath('dgl', 'reuse/item.html')?.filename, 'p2.html');
+    await c.assign('p2-new.html', 'dgl', 'reuse/item.html');
+    assert.equal(c.resolveMovedPath('dgl', 'reuse/item.html'), null);
+
+    // 6. Wiki parent + child atomic move AND folder rename record tombstones for BOTH parent & children
+    await c.assign('wparent.html', 'dgl', 'wiki/root.html');
+    await c.assign('wchild.html', 'dgl', 'wiki/root/child.html');
+    await c.assign('wgrand.html', 'dgl', 'wiki/root/child/leaf.html');
+    await c.movePage('wparent.html', 'dgl', 'wiki/renamed.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/root.html')?.toPath, 'wiki/renamed.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/root/child.html')?.toPath, 'wiki/renamed/child.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/root/child/leaf.html')?.toPath, 'wiki/renamed/child/leaf.html');
+
+    // Folder rename carries tombstones and chains earlier ones!
+    await c.moveFolder('dgl', 'wiki', 'knowledge');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/root.html')?.toPath, 'knowledge/renamed.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/renamed.html')?.toPath, 'knowledge/renamed.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/renamed/child.html')?.toPath, 'knowledge/renamed/child.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/root/child/leaf.html')?.toPath, 'knowledge/renamed/child/leaf.html');
+
+    // 7. Nested anchored child entity rename records tombstones in parent scope
+    await c.assign('subdoc.html', 'sub', 'doc.html');
+    await c.move({ kind: 'folder', entityId: 'sub', path: '' }, { entityId: 'dgl', path: '' });
+    await c.rename('sub', 'SUB_RENAMED');
+    const subMoved = c.resolveMovedPath('dgl', 'SUB/doc.html');
+    assert.equal(subMoved?.scopedToPath, 'SUB_RENAMED/doc.html');
+    assert.equal(subMoved?.inScope, true);
+    assert.equal(subMoved?.filename, 'subdoc.html');
+
+    // 8. Persistence across reload
+    c = await createCatalog(dir);
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/root.html')?.toPath, 'knowledge/renamed.html');
+    assert.equal(c.resolveMovedPath('dgl', 'wiki/renamed/child.html')?.toPath, 'knowledge/renamed/child.html');
+    assert.equal(c.resolveMovedPath('dgl', 'SUB/doc.html')?.scopedToPath, 'SUB_RENAMED/doc.html');
+
+    // 9. Entity-deleted cleanup removes cross-entity tombstones pointing to deleted entity
+    await c.assign('tmp-page.html', 'dgl', 'to-temp.html');
+    await c.movePage('tmp-page.html', 'temp', 'inside-temp.html');
+    assert.equal(c.resolveMovedPath('dgl', 'to-temp.html')?.toEntityId, 'temp');
+    // Manually inject a stale tombstone pointing to temp (simulating orphaned tombstone) before removing temp
+    await c.forgetPage('tmp-page.html');
+    const rawCatalog = JSON.parse(await readFile(join(dir, '.entities.json'), 'utf8'));
+    rawCatalog.movedPaths ??= {};
+    rawCatalog.movedPaths.dgl ??= {};
+    rawCatalog.movedPaths.dgl['dangling-temp.html'] = {
+      toEntityId: 'temp',
+      toPath: 'ghost.html',
+      filename: 'ghost.html',
+      movedAt: date,
+    };
+    await writeFile(join(dir, '.entities.json'), JSON.stringify(rawCatalog) + '\n');
+    c = await createCatalog(dir);
+    // Dangling tombstone must NOT block lookup
+    assert.equal(c.resolveMovedPath('dgl', 'dangling-temp.html'), null);
+    // Removing entity temp cleans up tombstones referencing toEntityId === 'temp'
+    await c.remove('temp', []);
+    const afterRemove = JSON.parse(await readFile(join(dir, '.entities.json'), 'utf8'));
+    assert.equal(afterRemove.movedPaths?.dgl?.['dangling-temp.html'], undefined);
+
+    // 10. Bounded size cap (500 tombstones max per entity, oldest pruned by movedAt)
+    const bigCatalog = JSON.parse(await readFile(join(dir, '.entities.json'), 'utf8'));
+    bigCatalog.movedPaths ??= {};
+    bigCatalog.movedPaths.other = {};
+    for (let i = 0; i < 505; i++) {
+      const ts = new Date(Date.UTC(2025, 0, 1, 0, 0, i)).toISOString();
+      bigCatalog.movedPaths.other[`old-${String(i).padStart(4, '0')}.html`] = {
+        toEntityId: 'other',
+        toPath: 'target.html',
+        filename: 'target.html',
+        movedAt: ts,
+      };
+    }
+    await writeFile(join(dir, '.entities.json'), JSON.stringify(bigCatalog) + '\n');
+    c = await createCatalog(dir);
+    await c.assign('target.html', 'other', 'target.html');
+    // Trigger persist via a move so pruned map is written to disk
+    await c.assign('extra.html', 'other', 'extra-a.html');
+    await c.movePage('extra.html', 'other', 'extra-b.html');
+    const persisted = JSON.parse(await readFile(join(dir, '.entities.json'), 'utf8'));
+    const otherMovedKeys = Object.keys(persisted.movedPaths.other);
+    assert.equal(otherMovedKeys.length, 500);
+    assert.ok(!otherMovedKeys.includes('old-0000.html'), 'Oldest tombstones must be pruned');
+    assert.ok(!otherMovedKeys.includes('old-0005.html'), 'Oldest tombstones must be pruned');
+    assert.ok(otherMovedKeys.includes('old-0504.html'), 'Newest tombstones must be retained');
+    assert.ok(otherMovedKeys.includes('extra-a.html'), 'Just-recorded tombstone must be retained');
+
+    // 11. Backwards compatibility: existing v3 .entities.json without movedPaths loads cleanly without rewriting
+    const v3Dir = await mkdtemp(join(tmpdir(), 've-catalog-v3-compat-'));
+    try {
+      const v3Json = JSON.stringify({
+        version: 3,
+        entities: [{ id: 'legacy', name: 'Legacy', parent: null, createdAt: date, updatedAt: date }],
+        pages: {},
+        folders: { legacy: [] },
+      }) + '\n';
+      await writeFile(join(v3Dir, '.entities.json'), v3Json);
+      const compat = await createCatalog(v3Dir);
+      assert.equal(compat.resolveMovedPath('legacy', 'anything.html'), null);
+      assert.equal(await readFile(join(v3Dir, '.entities.json'), 'utf8'), v3Json);
+    } finally { await rm(v3Dir, { recursive: true, force: true }); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

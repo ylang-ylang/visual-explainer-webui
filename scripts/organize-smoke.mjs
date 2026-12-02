@@ -17,12 +17,13 @@ const entity = id => `/api/entities/${id}`;
 const file = (id, path) => `${entity(id)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 const pageRoute = page => `/api/pages/${encodeURIComponent(page.filename)}`;
 const head = () => execFileSync('git', [`--git-dir=${join(dir, '.git')}`, 'rev-parse', 'main'], { encoding: 'utf8' }).trim();
-async function api(path, { method = 'GET', body, raw, auth = token, status = 200 } = {}) {
+async function api(path, { method = 'GET', body, raw, headers = {}, auth = token, status = 200 } = {}) {
   const target = new URL(path, base);
   assert.equal(target.origin, base.origin);
   const response = await fetch(target, { method, headers: {
     ...(auth ? { Authorization: `Bearer ${auth}` } : {}),
     ...(raw !== undefined ? { 'Content-Type': 'text/html; charset=utf-8' } : body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    ...headers,
   }, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)), signal: AbortSignal.timeout(180000) });
   assert.equal(response.status, status, `${method} ${path}: ${await response.clone().text()}`);
   if (status === 204) return null;
@@ -69,6 +70,27 @@ try {
     assert.equal(await api(saved.version.url, { auth: null }), saved.versionBytes);
     await currentDenial(a, saved.keys[a], saved.anchoredPage, saved.oldParentVersion.revision);
     await api(file(c, 'anchored.html'), { auth: saved.keys[c] });
+    // Moved-Path Write Guard tombstones survive container restart!
+    if (saved.movedGuard) {
+      const mg = saved.movedGuard;
+      const stalePut = await api(file(mg.entityId, mg.sameEntityOld), {
+        method: 'PUT', raw: html('重启后旧路径写入'), auth: mg.key, status: 409,
+      });
+      assert.equal(stalePut.code, 'PATH_MOVED');
+      assert.equal(stalePut.movedTo, mg.sameEntityNew);
+      assert.equal(stalePut.sameEntity, true);
+      const staleGet = await api(file(mg.entityId, mg.sameEntityOld), { auth: mg.key, status: 404 });
+      assert.equal(staleGet.code, 'PATH_MOVED');
+      assert.equal(staleGet.movedTo, mg.sameEntityNew);
+      const crossScoped = await api(file(mg.entityId, mg.crossOld), {
+        method: 'PUT', raw: html('跨空间旧路径写入'), auth: mg.key, status: 409,
+      });
+      assert.equal(crossScoped.code, 'PATH_MOVED');
+      assert.equal(crossScoped.sameEntity, false);
+      assert.equal(crossScoped.inScope, false);
+      assert.equal(crossScoped.movedTo, undefined, 'Scoped key must never receive out-of-scope destination path');
+      assert.equal(crossScoped.toEntityId, undefined, 'Scoped key must never receive out-of-scope entity ID');
+    }
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     const access = createHmac('sha256', token).update('viewer-access').digest('hex');
@@ -175,7 +197,22 @@ try {
     assert.equal(await api(diagram.url, { auth: null }), compiled);
     assert.deepEqual(await readFile(join(dir, diagram.filename.replace(/(\.html?)$/i, '.src$1'))), originalSource);
     assert.equal(await api(originalVersion.url, { auth: null }), versionBytes);
-    const collision = await put(b, 'dest/diagram.html', '名称冲突图解');
+    // Moved-Path Write Guard blocks stale PUT at b/dest/diagram.html (diagram was moved to Root) without leaking Root path to scoped key; ?force=1 creates the intentional collision page.
+    await unchanged(async () => {
+      const scopedBlock = await api(file(b, 'dest/diagram.html'), { method: 'PUT', raw: html('不应创建副本'), auth: keys[b], status: 409 });
+      assert.equal(scopedBlock.code, 'PATH_MOVED');
+      assert.equal(scopedBlock.sameEntity, false);
+      assert.equal(scopedBlock.inScope, false);
+      assert.equal(scopedBlock.movedTo, undefined);
+      assert.equal(scopedBlock.filename, undefined);
+      const adminBlock = await api(file(b, 'dest/diagram.html'), { method: 'PUT', raw: html('不应创建副本'), status: 409 });
+      assert.equal(adminBlock.code, 'PATH_MOVED');
+      assert.equal(adminBlock.sameEntity, false);
+      assert.equal(adminBlock.toEntityId, null);
+      assert.equal(adminBlock.movedTo, 'diagram.html');
+      assert.equal(adminBlock.filename, diagram.filename);
+    });
+    const collision = (await api(`${file(b, 'dest/diagram.html')}?force=1`, { method: 'PUT', raw: html('名称冲突图解'), status: 201 })).page;
     await refresh();
     await unchanged(() => pointerMove(report(diagram), folder(b, 'dest'), 409));
     assert.ok((await page.locator('#notice').innerText()).startsWith('Not moved: '));
@@ -371,9 +408,137 @@ try {
     const finalRegistry = JSON.parse(await readFile(join(dir, '.tokens.json'), 'utf8'));
     for (const previous of JSON.parse(registry).tokens) assert.deepEqual(finalRegistry.tokens.find(value => value.id === previous.id), previous);
     assert.deepEqual(errors, []);
+
+    // Comprehensive Moved-Path Write Guard (409 PATH_MOVED) E2E API verification.
+    const g = 'moved-guard-main', gOther = 'moved-guard-other';
+    await api('/api/entities', { method: 'POST', body: { id: g, name: 'Guard Main' }, status: 201 });
+    await api('/api/entities', { method: 'POST', body: { id: gOther, name: 'Guard Other' }, status: 201 });
+    const gKey = (await api(`${entity(g)}/tokens`, { method: 'POST', body: {}, status: 201 })).secret;
+
+    // 1) Move page A -> B, then PUT A without force -> 409 PATH_MOVED with movedTo: B, NO duplicate created!
+    const pA = await put(g, 'dgl-entities/foo.html', 'Guard Page A');
+    await api(file(g, 'dgl-entities/foo.html'), { method: 'PATCH', auth: gKey, body: { path: 'dgl-entities/issues/foo.html' } });
+    const countBeforeGuard = (await api(`${entity(g)}/tree`, { auth: gKey })).pages.length;
+    const conflict1 = await api(file(g, 'dgl-entities/foo.html'), { method: 'PUT', raw: html('Stale Agent Write'), auth: gKey, status: 409 });
+    assert.equal(conflict1.code, 'PATH_MOVED');
+    assert.equal(conflict1.oldPath, 'dgl-entities/foo.html');
+    assert.equal(conflict1.movedTo, 'dgl-entities/issues/foo.html');
+    assert.equal(conflict1.filename, pA.filename);
+    assert.equal(conflict1.sameEntity, true);
+    assert.ok(conflict1.movedAt);
+    assert.equal((await api(`${entity(g)}/tree`, { auth: gKey })).pages.length, countBeforeGuard, '409 PATH_MOVED must not create a duplicate page');
+
+    // 2) GET A, PATCH A, and POST comments by stale path A -> 404 enriched with code: PATH_MOVED & movedTo: B
+    const getStale = await api(file(g, 'dgl-entities/foo.html'), { auth: gKey, status: 404 });
+    assert.equal(getStale.code, 'PATH_MOVED');
+    assert.equal(getStale.movedTo, 'dgl-entities/issues/foo.html');
+    assert.equal(getStale.filename, pA.filename);
+    const patchStale = await api(file(g, 'dgl-entities/foo.html'), { method: 'PATCH', auth: gKey, body: { path: 'dgl-entities/other.html' }, status: 404 });
+    assert.equal(patchStale.code, 'PATH_MOVED');
+    assert.equal(patchStale.movedTo, 'dgl-entities/issues/foo.html');
+    const commentStale = await api(`${entity(g)}/comments`, { method: 'POST', auth: gKey, body: { path: 'dgl-entities/foo.html', body: 'Stale path note' }, status: 404 });
+    assert.equal(commentStale.code, 'PATH_MOVED');
+    assert.equal(commentStale.movedTo, 'dgl-entities/issues/foo.html');
+
+    // 3) PUT B succeeds (200) and updates moved page cleanly
+    const updatedB = await api(file(g, 'dgl-entities/issues/foo.html'), { method: 'PUT', raw: html('Guard Page B Updated'), auth: gKey, status: 200 });
+    assert.equal(updatedB.page.filename, pA.filename);
+
+    // 4) Chain move A -> B -> C: PUT A returns 409 with movedTo: C
+    await api(file(g, 'dgl-entities/issues/foo.html'), { method: 'PATCH', auth: gKey, body: { path: 'dgl-entities/archive/foo.html' } });
+    const chainConflict = await api(file(g, 'dgl-entities/foo.html'), { method: 'PUT', raw: html('Stale A'), auth: gKey, status: 409 });
+    assert.equal(chainConflict.code, 'PATH_MOVED');
+    assert.equal(chainConflict.movedTo, 'dgl-entities/archive/foo.html');
+
+    // 5) Move back C -> A: tombstone cleared, PUT A succeeds (200)
+    await api(file(g, 'dgl-entities/archive/foo.html'), { method: 'PATCH', auth: gKey, body: { path: 'dgl-entities/foo.html' } });
+    const updatedBack = await api(file(g, 'dgl-entities/foo.html'), { method: 'PUT', raw: html('Guard Page Back At A'), auth: gKey, status: 200 });
+    assert.equal(updatedBack.page.filename, pA.filename);
+
+    // 6) Explicit escape hatches: ?force=1 AND X-VE-Allow-Moved-Path: 1 create brand-new page and clear tombstone
+    await api(file(g, 'dgl-entities/foo.html'), { method: 'PATCH', auth: gKey, body: { path: 'dgl-entities/final/foo.html' } });
+    const forcedQuery = await api(`${file(g, 'dgl-entities/foo.html')}?force=1`, { method: 'PUT', raw: html('Forced Query New Page'), auth: gKey, status: 201 });
+    assert.notEqual(forcedQuery.page.filename, pA.filename);
+    // Tombstone cleared: updating the brand-new page at A works without force
+    await api(file(g, 'dgl-entities/foo.html'), { method: 'PUT', raw: html('Updated Forced Page'), auth: gKey, status: 200 });
+
+    const pHeader = await put(g, 'hdr/orig.html', 'Header Escape Orig');
+    await api(file(g, 'hdr/orig.html'), { method: 'PATCH', auth: gKey, body: { path: 'hdr/moved.html' } });
+    await api(file(g, 'hdr/orig.html'), { method: 'PUT', raw: html('Blocked'), auth: gKey, status: 409 });
+    const forcedHeader = await api(file(g, 'hdr/orig.html'), {
+      method: 'PUT', raw: html('Forced Header New Page'), auth: gKey, headers: { 'X-VE-Allow-Moved-Path': '1' }, status: 201,
+    });
+    assert.notEqual(forcedHeader.page.filename, pHeader.filename);
+
+    // 7) Delete target page B -> tombstone cleared, PUT A succeeds without force!
+    const pDel = await put(g, 'del/old.html', 'Will Be Deleted');
+    await api(file(g, 'del/old.html'), { method: 'PATCH', auth: gKey, body: { path: 'del/new.html' } });
+    await api(file(g, 'del/old.html'), { method: 'PUT', raw: html('Blocked Before Delete'), auth: gKey, status: 409 });
+    await api(pageRoute(pDel), { method: 'DELETE', status: 204 });
+    const recreated = await api(file(g, 'del/old.html'), { method: 'PUT', raw: html('Recreated After Target Delete'), auth: gKey, status: 201 });
+    assert.notEqual(recreated.page.filename, pDel.filename);
+
+    // 8) Wiki-parent + child atomic move & folder rename: both parent and child old paths return 409 PATH_MOVED
+    await put(g, 'wiki-src/system.html', 'Wiki System');
+    await put(g, 'wiki-src/system/child.html', 'Wiki Child');
+    await api(file(g, 'wiki-src/system.html'), { method: 'PATCH', auth: gKey, body: { path: 'wiki-src/platform.html' } });
+    const wikiParentBlocked = await api(file(g, 'wiki-src/system.html'), { method: 'PUT', raw: html('Dup Parent'), auth: gKey, status: 409 });
+    assert.equal(wikiParentBlocked.code, 'PATH_MOVED');
+    assert.equal(wikiParentBlocked.movedTo, 'wiki-src/platform.html');
+    const wikiChildBlocked = await api(file(g, 'wiki-src/system/child.html'), { method: 'PUT', raw: html('Dup Child'), auth: gKey, status: 409 });
+    assert.equal(wikiChildBlocked.code, 'PATH_MOVED');
+    assert.equal(wikiChildBlocked.movedTo, 'wiki-src/platform/child.html');
+
+    await api(`${entity(g)}/folders`, { method: 'PATCH', auth: gKey, body: { path: 'wiki-src', newPath: 'wiki-dst' } });
+    const folderParentBlocked = await api(file(g, 'wiki-src/platform.html'), { method: 'PUT', raw: html('Dup Folder Parent'), auth: gKey, status: 409 });
+    assert.equal(folderParentBlocked.code, 'PATH_MOVED');
+    assert.equal(folderParentBlocked.movedTo, 'wiki-dst/platform.html');
+    const folderChildBlocked = await api(file(g, 'wiki-src/platform/child.html'), { method: 'PUT', raw: html('Dup Folder Child'), auth: gKey, status: 409 });
+    assert.equal(folderChildBlocked.code, 'PATH_MOVED');
+    assert.equal(folderChildBlocked.movedTo, 'wiki-dst/platform/child.html');
+    // Chained original path also points to final wiki-dst/platform/child.html!
+    const folderChainedBlocked = await api(file(g, 'wiki-src/system/child.html'), { method: 'PUT', raw: html('Dup Chain Child'), auth: gKey, status: 409 });
+    assert.equal(folderChainedBlocked.code, 'PATH_MOVED');
+    assert.equal(folderChainedBlocked.movedTo, 'wiki-dst/platform/child.html');
+
+    // 9) Cross-entity move with scoped folder key: 409 PATH_MOVED without leaking destination entity path!
+    const pCross = await put(g, 'cross/secret.html', 'Cross Entity Page');
+    await api('/api/moves', {
+      method: 'POST',
+      body: { source: { kind: 'page', filename: pCross.filename }, destination: { entityId: gOther, path: '' }, name: 'private-dest.html' },
+    });
+    const crossScopedPut = await api(file(g, 'cross/secret.html'), { method: 'PUT', raw: html('Stale Cross'), auth: gKey, status: 409 });
+    assert.equal(crossScopedPut.code, 'PATH_MOVED');
+    assert.equal(crossScopedPut.sameEntity, false);
+    assert.equal(crossScopedPut.inScope, false);
+    assert.equal(crossScopedPut.movedTo, undefined);
+    assert.equal(crossScopedPut.toEntityId, undefined);
+    assert.equal(crossScopedPut.filename, undefined);
+    assert.ok(!crossScopedPut.error.includes(gOther) && !crossScopedPut.error.includes('private-dest.html'), 'Scoped error must not leak destination entity or path');
+    const crossScopedGet = await api(file(g, 'cross/secret.html'), { auth: gKey, status: 404 });
+    assert.equal(crossScopedGet.code, 'PATH_MOVED');
+    assert.equal(crossScopedGet.sameEntity, false);
+    assert.equal(crossScopedGet.inScope, false);
+    assert.equal(crossScopedGet.movedTo, undefined);
+    assert.equal(crossScopedGet.toEntityId, undefined);
+    // Admin sees full destination cleanly
+    const crossAdminPut = await api(file(g, 'cross/secret.html'), { method: 'PUT', raw: html('Admin Cross'), status: 409 });
+    assert.equal(crossAdminPut.code, 'PATH_MOVED');
+    assert.equal(crossAdminPut.sameEntity, false);
+    assert.equal(crossAdminPut.toEntityId, gOther);
+    assert.equal(crossAdminPut.movedTo, 'private-dest.html');
+    assert.equal(crossAdminPut.filename, pCross.filename);
+
     const finalTree = await api('/api/tree');
     await writeFile(checkpoint, JSON.stringify({ head: head(), tree: finalTree, keys,
       anchoredPage: anchored, oldParentVersion, version: originalVersion, versionBytes,
+      movedGuard: {
+        entityId: g,
+        key: gKey,
+        sameEntityOld: 'wiki-src/system/child.html',
+        sameEntityNew: 'wiki-dst/platform/child.html',
+        crossOld: 'cross/secret.html',
+      },
       pages: [
         { id: null, path: 'diagram.html', title: '拖动图解', page: diagram, compiled },
         { id: a, path: 'own.html', title: '原文件夹图解', page: own, compiled: await api(own.url, { auth: null }) },
