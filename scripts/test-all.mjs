@@ -15,7 +15,8 @@ function usage() {
 Options:
   --only <csv>          Run only listed suites (comma-separated):
                         verify-builtin-skills, unit, wiki-drilldown, organize,
-                        original-api, comments, events-accounts, skills-ui, delete
+                        original-api, comments, events-accounts, skills-ui,
+                        delete, agent-approval
   --fast                Run verify-builtin-skills + unit tests only
   --concurrency <N>     Max suites in parallel (default: 6)
   --image <tag>         Docker image to test (default: visual-explainer-webui:local-debug)
@@ -67,7 +68,7 @@ function listTestContainers() {
     const out = execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     return new Set(
       out.split('\n').map(s => s.trim()).filter(name =>
-        /^ve-(?:wiki|comments|events-accounts|skills-ui|delete|original|organize|skills|page-urls|concurrency|wrapper)-(?:check|test)-/.test(name),
+        /^ve-(?:wiki|comments|events-accounts|skills-ui|delete|original|organize|skills|page-urls|concurrency|wrapper|agent-approval)-(?:check|test)-/.test(name),
       ),
     );
   } catch {
@@ -98,6 +99,7 @@ async function buildSuites(opts, scratchDir) {
     VE_EVENTS_ACCOUNTS_IMAGE: opts.image,
     VE_SKILLS_UI_IMAGE: opts.image,
     VE_DELETE_IMAGE: opts.image,
+    VE_AGENT_APPROVAL_IMAGE: opts.image,
   };
 
   // Order longest suites first so parallel execution finishes faster (LPT scheduling).
@@ -149,6 +151,13 @@ async function buildSuites(opts, scratchDir) {
       fast: false,
       cmd: 'bash',
       args: ['scripts/events-accounts-check.sh'],
+      env: { ...imgEnv },
+    },
+    {
+      name: 'agent-approval',
+      fast: false,
+      cmd: 'bash',
+      args: ['scripts/agent-approval-check.sh'],
       env: { ...imgEnv },
     },
     {

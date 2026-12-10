@@ -656,7 +656,7 @@ test('HTTP/MCP/Renderer E2E: enumeration, permission isolation, lock switch, liv
 
   const bindFiles = [
     'server.mjs', 'catalog.mjs', 'anchors.mjs', 'comments.mjs', 'events.mjs',
-    'accounts.mjs', 'history.mjs', 'skills.mjs', 'tokens.mjs', 'index.html',
+    'accounts.mjs', 'agent-approval.mjs', 'history.mjs', 'skills.mjs', 'tokens.mjs', 'index.html',
   ];
   const mountArgs = [];
   for (const file of bindFiles) {

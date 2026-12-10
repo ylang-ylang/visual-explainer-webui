@@ -70,7 +70,7 @@ async function startSelfHosted() {
 
   const bindFiles = [
     'server.mjs', 'catalog.mjs', 'anchors.mjs', 'comments.mjs', 'events.mjs',
-    'accounts.mjs', 'history.mjs', 'skills.mjs', 'tokens.mjs', 'index.html',
+    'accounts.mjs', 'agent-approval.mjs', 'history.mjs', 'skills.mjs', 'tokens.mjs', 'index.html',
   ];
   const mounts = bindFiles.flatMap(file => [
     '--mount', `type=bind,src=${join(repoRoot, 'remote-app', file)},dst=/opt/bridge/${file},readonly`,

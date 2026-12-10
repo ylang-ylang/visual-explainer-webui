@@ -20,19 +20,21 @@ try {
     input: await readFile(new URL('./folders-smoke.mjs', import.meta.url), 'utf8'), encoding: 'utf8', timeout: 240000,
   });
   assert.equal(browser.status, 0, redact(browser.stderr || browser.error?.message || 'Browser regression failed'));
-  const { copyPayload, entityId, tokenId, path, legacyTokens } = JSON.parse(browser.stdout);
-  const key = copyPayload.match(/VE_KEY='(ve_[A-Za-z0-9_-]{43})'/)?.[1];
-  assert.ok(key, 'Copied command must contain the actual usable key');
+  const { copyPayload, pickupInstructions, entityId, tokenId, path, legacyTokens } = JSON.parse(browser.stdout);
+  assert.ok(copyPayload.includes(`/api/entities/${entityId}/agent/requests`), 'Copied clipboard prompt must point to keyless /agent/requests');
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(copyPayload), false, 'Copied clipboard prompt must never contain a ve_ secret');
+  const key = pickupInstructions.match(/VE_KEY='(ve_[A-Za-z0-9_-]{43})'/)?.[1];
+  assert.ok(key, 'Approved pickup instructions must contain the actual usable key');
   secrets.push(key);
   const url = new URL(`/api/entities/${entityId}/files/${path.split('/').map(encodeURIComponent).join('/')}`, base);
-  assert.ok(copyPayload.includes(url.href), 'Copied upload target must match the selected nested folder');
+  assert.ok(pickupInstructions.includes(url.href), 'Approved upload target must match the selected nested folder');
   const watchUrl = new URL('/api/visual-explainer/watch.sh', base);
   const eventsBaseUrl = new URL(`/api/entities/${entityId}/events`, base);
-  assert.ok(copyPayload.includes(watchUrl.href), 'Copied prompt must include generic watch.sh script URL');
-  assert.ok(copyPayload.includes(`./ve-watch.sh --url '${eventsBaseUrl.href}'`), 'Copied prompt must instruct starting ONE folder-scoped ve-watch.sh watcher');
-  assert.ok(copyPayload.includes('key_expired') && copyPayload.includes('--after <eventId>') && copyPayload.includes('zero idle tokens'), 'Copied prompt must document zero-idle-token watch.sh lifecycle, --after re-arming, and key_expired stop rule');
-  const blocks = [...copyPayload.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1].trim());
-  assert.equal(blocks.length, 2, 'Copied prompt must include bootstrap and publish bash blocks');
+  assert.ok(pickupInstructions.includes(watchUrl.href), 'Approved instructions must include generic watch.sh script URL');
+  assert.ok(pickupInstructions.includes(`./ve-watch.sh --url '${eventsBaseUrl.href}'`), 'Approved instructions must instruct starting ONE folder-scoped ve-watch.sh watcher');
+  assert.ok(pickupInstructions.includes('key_expired') && pickupInstructions.includes('--after <eventId>') && pickupInstructions.includes('zero idle tokens'), 'Approved instructions must document zero-idle-token watch.sh lifecycle, --after re-arming, and key_expired stop rule');
+  const blocks = [...pickupInstructions.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1].trim());
+  assert.equal(blocks.length, 2, 'Approved instructions must include bootstrap and publish bash blocks');
   const script = blocks.join('\n');
   const syntax = spawnSync('bash', ['--noprofile', '--norc', '-n'], { input: script, encoding: 'utf8' });
   assert.equal(syntax.status, 0, 'Combined clipboard bash blocks must be valid shell syntax');
@@ -70,8 +72,9 @@ try {
   assert.equal(revoked.status, 401, 'Explicit revocation denies the copied key');
   const listed = await fetch(new URL(route, base), { headers: { Authorization: `Bearer ${admin}` } });
   assert.equal(listed.status, 200);
-  assert.deepEqual((await listed.json()).tokens, legacyTokens, 'Revocation leaves legacy credentials unchanged');
-  console.log('PASS real browser auto-key + single clipboard action, shell syntax, executed official resource GETs then exact source PUT with original diagnostics; same-key validity edits, in-flight/open/close/library-refresh reuse, legacy credentials, revoke, viewer isolation, folder tree/versions/mobile');
+  const stripTokenRuntime = ({ accessCount, lastUsedAt, listeningCount, workingCount, state, ...rest }) => rest;
+  assert.deepEqual((await listed.json()).tokens.map(stripTokenRuntime), legacyTokens.map(stripTokenRuntime), 'Revocation leaves legacy credentials unchanged');
+  console.log('PASS real browser keyless Copy Agent prompt + device approval pickup, shell syntax, executed official resource GETs then exact source PUT with original diagnostics; same-key validity edits, legacy credentials, revoke, viewer isolation, folder tree/versions/mobile');
 } catch (error) {
   console.error(redact(error.stack ?? String(error)));
   process.exitCode = 1;

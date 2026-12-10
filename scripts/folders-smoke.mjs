@@ -146,80 +146,95 @@ try {
   page.on('request', request => {
     if (new URL(request.url()).pathname === `/api/entities/${created.id}/tokens` && request.method() === 'POST') issued.push(request);
   });
-  const creation = () => page.waitForResponse(response => new URL(response.url()).pathname === `/api/entities/${created.id}/tokens` && response.request().method() === 'POST');
-  const readyKey = () => page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
+  const readyPrompt = () => page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
   async function closeApi() {
     await page.locator('[data-close="api-dialog"]').click();
-    await page.waitForFunction(() => ['api-secret', 'api-payload'].every(id => document.getElementById(id).value === ''));
+    await page.waitForFunction(() => document.getElementById('api-payload').value === '' && document.getElementById('api-prompt-preview').textContent === '');
   }
-  // Hold the first issuance in flight, then close/reopen: both views must share it.
-  let release, entered;
-  const gate = new Promise(resolve => { release = resolve; });
-  const intercepted = new Promise(resolve => { entered = resolve; });
-  await page.route('**/tokens', async route => {
-    if (route.request().method() === 'POST') { entered(); await gate; }
-    await route.continue();
-  });
-  const generated = creation();
+  async function approveViaUi(label, { ttlSeconds = 604800, sliding = false, folderPath = '子文件夹/更深层' } = {}) {
+    const reqRes = await fetch(new URL(`/api/entities/${created.id}/agent/requests`, base), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, ttl_seconds: ttlSeconds, sliding, folder: folderPath }),
+    });
+    assert.equal(reqRes.status, 201, await reqRes.clone().text());
+    const reqData = await reqRes.json();
+    await contextAction(await currentRow(), 'Folder API');
+    await readyPrompt();
+    const pendingRow = page.locator(`#api-pending-list .approval-item[data-request-id="${reqData.request_id}"]`);
+    await pendingRow.waitFor({ state: 'visible' });
+    await pendingRow.getByRole('button', { name: 'Approve', exact: true }).click();
+    await pendingRow.waitFor({ state: 'detached' });
+    const pickupRes = await fetch(new URL(`/api/entities/${created.id}/agent/requests/${reqData.request_id}`, base), {
+      headers: { Authorization: `Bearer ${reqData.poll_token}` },
+    });
+    assert.equal(pickupRes.status, 200, await pickupRes.clone().text());
+    const pickup = await pickupRes.json();
+    const keyRow = page.locator(`#api-keys-list .key-row[data-key-id="${pickup.token_id}"]`);
+    await keyRow.waitFor({ state: 'visible' });
+    return { reqData, pickup, keyRow };
+  }
+
+  // Opening Folder API must be keyless: ZERO POST /tokens, no raw key inputs, short prompt only.
   await contextAction(await currentRow(), 'Folder API');
-  await intercepted;
-  assert.equal(await page.locator('#copy-api').isDisabled(), true);
-  await closeApi();
-  await contextAction(await currentRow(), 'Folder API');
-  release();
-  const response = await generated;
-  assert.equal(response.status(), 201);
-  assert.deepEqual(response.request().postDataJSON(), { expiresIn: 604800 }, 'Opening API issues a finite key without a Generate action');
-  const credential = await response.json();
-  await readyKey();
-  await page.unroute('**/tokens');
-  assert.equal(issued.length, 1, 'Reopening during issuance must not create a second key');
+  await readyPrompt();
+  await page.waitForFunction(() => document.querySelector('#api-keys-list')?.textContent !== 'Loading…');
+  assert.equal(issued.length, 0, 'Opening Folder API must emit ZERO POST /tokens requests');
   assert.ok((await page.locator('#api-scope').innerText()).includes('改名后的文件夹'));
-  assert.ok((await page.locator('#api-scope').innerText()).includes('not limited to the selected subfolder'), 'Nested-folder API must accurately disclose its top-level scope');
-  assert.equal(await page.locator('#token-name, #token-form, #token-create, #api-tokens, #copy-secret, #copy-command, #copy-agent').count(), 0);
-  assert.equal(await page.locator('#api-dialog button:visible').count(), 2, 'Only close and the combined copy action remain');
-  assert.equal(await page.locator('#api-dialog input:visible').count(), 1, 'Only the read-only Key, no naming or generation inputs');
-  assert.equal(await page.locator('#api-secret').getAttribute('readonly'), '');
-  const agent = await page.locator('#api-secret').inputValue();
-  assert.equal(agent, credential.secret);
+  assert.ok((await page.locator('#api-scope').innerText()).includes('all its subfolders'), 'Nested-folder API must accurately disclose its top-level scope');
+  assert.equal(await page.locator('#token-name, #token-form, #token-create, #api-tokens, #copy-secret, #copy-command, #copy-agent, #api-secret, #api-validity').count(), 0);
+  const childShortPrompt = await page.locator('#api-payload').inputValue();
+  assert.ok(childShortPrompt.includes(`/api/entities/${created.id}/agent/requests`));
+  assert.ok(childShortPrompt.includes('"folder":"子文件夹/更深层"'));
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(childShortPrompt), false, 'Folder API prompt must never contain a ve_ secret');
+  await closeApi();
+
+  // Approve a scoped key via the keyless Device Approval flow, then edit TTL inline via PATCH.
+  const firstApproved = await approveViaUi('Folder Smoke Agent', { ttlSeconds: 604800, sliding: false, folderPath: '子文件夹/更深层' });
+  const agent = firstApproved.pickup.token;
+  const credentialTokenId = firstApproved.pickup.token_id;
   assert.match(agent, /^ve_[A-Za-z0-9_-]{43}$/);
-  assert.ok(Math.abs(Date.parse(credential.token.expiresAt) - Date.parse(credential.token.createdAt) - 604800000) < 1000);
-  assert.ok((await page.locator('#api-expiry').innerText()).includes('Expires:'));
-  let currentToken = credential.token;
+  assert.equal(issued.length, 0, 'Device approval flow must never trigger UI POST /tokens');
+  let currentToken = (await api(`/api/entities/${created.id}/tokens`)).tokens.find(t => t.id === credentialTokenId);
+  assert.ok(currentToken, 'Approved token must appear in entity token list');
+  assert.ok(Math.abs(Date.parse(currentToken.expiresAt) - Date.parse(currentToken.createdAt) - 604800000) < 5000);
   for (const value of ['86400', '2592000', 'none', '604800']) {
-    const updated = page.waitForResponse(response => new URL(response.url()).pathname === `/api/entities/${created.id}/tokens/${credential.token.id}` && response.request().method() === 'PATCH');
-    await page.locator('#api-validity').selectOption(value);
+    const updated = page.waitForResponse(response => new URL(response.url()).pathname === `/api/entities/${created.id}/tokens/${credentialTokenId}` && response.request().method() === 'PATCH');
+    const rowSelect = page.locator(`#api-keys-list .key-row[data-key-id="${credentialTokenId}"] .inline-ttl-select`);
+    await rowSelect.waitFor({ state: 'visible' });
+    await rowSelect.selectOption(value);
     const edit = await updated;
     assert.equal(edit.status(), 200);
-    assert.deepEqual(edit.request().postDataJSON(), { expiresIn: value === 'none' ? null : Number(value) });
+    assert.deepEqual(edit.request().postDataJSON(), { expiresIn: value === 'none' ? null : Number(value), sliding: false });
     const result = await edit.json();
     assert.deepEqual(Object.keys(result), ['token'], 'Expiry edits return no recoverable secret');
     currentToken = result.token;
-    assert.equal(currentToken.id, credential.token.id);
-    assert.equal(currentToken.createdAt, credential.token.createdAt);
+    assert.equal(currentToken.id, credentialTokenId);
     assert.equal(Object.hasOwn(currentToken, 'expiresAt'), value !== 'none');
-    await readyKey();
-    assert.equal(await page.locator('#api-secret').inputValue(), agent, 'Validity changes preserve copied keys');
+    await page.waitForFunction(
+      id => !document.querySelector(`#api-keys-list .key-row[data-key-id="${id}"] .inline-ttl-select`)?.disabled,
+      credentialTokenId,
+    );
     await api(`/api/entities/${created.id}/tree`, { auth: agent });
   }
-  assert.equal(issued.length, 1, 'Validity edits must not accumulate credentials');
+  assert.equal(issued.length, 0, 'Validity edits must not accumulate credentials');
   await closeApi();
   await page.evaluate(() => loadPages(true));
   await page.waitForFunction(() => !pageRequest && document.documentElement.dataset.sync === 'ready');
   await root.locator(':scope > summary > .folder-name').click();
   await contextAction(await currentRow(), 'Folder API');
-  await readyKey();
-  assert.equal(await page.locator('#api-secret').inputValue(), agent, 'Root and descendants reuse the same scoped credential');
-  assert.ok(!(await page.locator('#api-payload').inputValue()).includes(encodeURIComponent('更深层')));
+  await readyPrompt();
+  assert.ok(!(await page.locator('#api-payload').inputValue()).includes('更深层'));
   await closeApi();
   if (!(await root.evaluate(element => element.open))) await root.locator(':scope > summary').click();
   await child.locator(':scope > summary > .folder-name').click();
   await contextAction(await currentRow(), 'Folder API');
-  await readyKey();
-  assert.equal(await page.locator('#api-secret').inputValue(), agent, 'Panel and library refresh reuse only the in-memory secret');
+  await readyPrompt();
+  assert.ok((await page.locator('#api-payload').inputValue()).includes('"folder":"子文件夹/更深层"'));
+  const stripTokenRuntime = ({ accessCount, lastUsedAt, listeningCount, workingCount, state, ...rest }) => rest;
   const listed = (await api(`/api/entities/${created.id}/tokens`)).tokens;
-  assert.deepEqual(listed, [named.token, unnamed.token, currentToken], 'Lists expose metadata, not secrets');
-  assert.equal(issued.length, 1);
+  assert.deepEqual(listed.map(stripTokenRuntime), [named.token, unnamed.token, currentToken].map(stripTokenRuntime), 'Lists expose metadata, not secrets');
+  assert.equal(issued.length, 0);
   const storage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
   assert.ok(!storage.includes(agent) && !storage.includes(token), 'No credential may enter browser storage');
   await closeApi();
@@ -262,59 +277,60 @@ try {
   for (const [filename, location] of Object.entries(originalCatalog.pages)) assert.deepEqual(saved.pages[filename], location);
   for (const entity of originalCatalog.entities) assert.deepEqual(saved.entities.find(item => item.id === entity.id), entity);
 
-  await api(`/api/entities/${created.id}/tokens/${credential.token.id}`, { method: 'DELETE', status: 204 });
+  await api(`/api/entities/${created.id}/tokens/${credentialTokenId}`, { method: 'DELETE', status: 204 });
   await api(`/api/entities/${created.id}/tree`, { auth: agent, status: 401 });
-  const replacement = creation();
-  await contextAction(await currentRow(), 'Folder API');
-  const fresh = await (await replacement).json();
-  await readyKey();
-  assert.equal(issued.length, 2, 'Only explicit revocation requires a replacement key');
-  assert.notEqual(fresh.token.id, credential.token.id);
-  await page.getByRole('button', { name: 'Copy prompt & commands', exact: true }).click();
+  const freshApproved = await approveViaUi('Folder Smoke Runner', { ttlSeconds: 604800, sliding: false, folderPath: '子文件夹/更深层' });
+  const freshSecret = freshApproved.pickup.token;
+  const freshTokenId = freshApproved.pickup.token_id;
+  const pickupInstructions = freshApproved.pickup.instructions;
+  assert.equal(issued.length, 0, 'Keyless approval never uses direct POST /tokens');
+  assert.notEqual(freshTokenId, credentialTokenId);
+  await page.getByRole('button', { name: 'Copy Agent prompt', exact: true }).click();
   await page.locator('#api-status').filter({ hasText: 'Copied' }).waitFor();
   const copyPayload = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(copyPayload, await page.locator('#api-payload').inputValue(), 'Read the real browser clipboard, not a stub');
-  assert.ok(copyPayload.includes(fresh.secret) && copyPayload.includes(encodeURIComponent('更深层')));
-  assert.equal(copyPayload.split(fresh.secret).length - 1, 1, 'Key should be declared once, not repeated across every curl');
-  assert.ok(!copyPayload.includes('YOUR_FOLDER_TOKEN'));
-  assert.ok(copyPayload.includes('## 1.') && copyPayload.includes('## 2.') && copyPayload.includes('## 3.'));
-  assert.ok(copyPayload.includes('/api/visual-explainer/bundle?refs=kit,diagrams'));
-  assert.ok(copyPayload.includes('/api/visual-explainer/SKILL.md') && copyPayload.includes('/api/visual-explainer/references/style-guide.md'));
-  assert.ok(copyPayload.indexOf('/api/visual-explainer/bundle?refs=kit,diagrams') < copyPayload.indexOf('-X PUT'), 'Original bundle must come before publishing');
-  const firstBashBlock = copyPayload.match(/```bash\n([\s\S]*?)```/)?.[1] ?? '';
+  assert.ok(copyPayload.includes(`/api/entities/${created.id}/agent/requests`) && copyPayload.includes('"folder":"子文件夹/更深层"'));
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(copyPayload), false, 'Copied prompt must never contain any ve_ secret');
+
+  // Verify the server-rendered one-time pickup instructions contain all original workflow markers & usable key.
+  assert.ok(pickupInstructions.includes(freshSecret) && pickupInstructions.includes(encodeURIComponent('更深层')));
+  assert.equal(pickupInstructions.split(freshSecret).length - 1, 1, 'Key should be declared once, not repeated across every curl');
+  assert.ok(!pickupInstructions.includes('YOUR_FOLDER_TOKEN'));
+  assert.ok(pickupInstructions.includes('## 1.') && pickupInstructions.includes('## 2.') && pickupInstructions.includes('## 3.'));
+  assert.ok(pickupInstructions.includes('/api/visual-explainer/bundle?refs=kit,diagrams'));
+  assert.ok(pickupInstructions.includes('/api/visual-explainer/SKILL.md') && pickupInstructions.includes('/api/visual-explainer/references/style-guide.md'));
+  assert.ok(pickupInstructions.indexOf('/api/visual-explainer/bundle?refs=kit,diagrams') < pickupInstructions.indexOf('-X PUT'), 'Original bundle must come before publishing');
+  const firstBashBlock = pickupInstructions.match(/```bash\n([\s\S]*?)```/)?.[1] ?? '';
   assert.equal((firstBashBlock.match(/\bcurl\b/g) ?? []).length, 1, 'Section 1 bootstrap must be a single curl command');
-  for (const marker of ['/prepare', '/prompts/', 'diagram.src.html', 'diagram.render.json', 'render.content', 'checksheet', '/comments?status=open', '/resolve', '/reopen', '/api/pages/<filename>/versions/v2', '/api/pages/<filename>/restore']) assert.ok(copyPayload.includes(marker));
-  assert.equal(await page.locator('#api-dialog button:visible').count(), 2, 'No extra bootstrap, copy or generation buttons');
+  for (const marker of ['/prepare', '/prompts/', 'diagram.src.html', 'diagram.render.json', 'render.content', 'checksheet', '/comments?status=open', '/resolve', '/reopen', '/api/pages/<filename>/versions/v2', '/api/pages/<filename>/restore']) assert.ok(pickupInstructions.includes(marker));
   assert.equal(await page.locator('#api-payload').isVisible(), false);
-  // Show the actual copied instructions for evidence, but never screenshot a credential.
-  await page.evaluate(() => {
+  // Show redacted instructions for evidence, never screenshotting a credential.
+  await page.evaluate((redactedInstructions) => {
     const payload = document.querySelector('#api-payload');
-    payload.value = payload.value.replace(/ve_[A-Za-z0-9_-]{43}/g, '[redacted]');
-    document.querySelector('#api-secret').value = '[redacted]';
+    payload.value = redactedInstructions;
     payload.hidden = false;
     payload.style.height = '420px';
     payload.setSelectionRange(0, 0);
     payload.scrollTop = 0;
-  });
+  }, pickupInstructions.replace(/ve_[A-Za-z0-9_-]{43}/g, '[redacted]'));
   await page.screenshot({ path: '/tmp/ve-original-copy-instructions.png' });
   await page.locator('#api-payload').evaluate(element => { element.scrollTop = element.scrollHeight; });
   await page.screenshot({ path: '/tmp/ve-original-copy-commands.png' });
   await closeApi();
-  await api(`/api/entities/${created.id}/tree`, { auth: fresh.secret });
+  await api(`/api/entities/${created.id}/tree`, { auth: freshSecret });
   for (const existing of [named, unnamed]) await api(`/api/entities/${created.id}/tree`, { auth: existing.secret });
   const registry = JSON.parse(await readFile(registryPath, 'utf8'));
   assert.equal(registry.version, 1);
-  assert.deepEqual(registry.tokens.filter(entry => entry.id !== fresh.token.id), originalRegistry.tokens,
+  assert.deepEqual(registry.tokens.filter(entry => entry.id !== freshTokenId), originalRegistry.tokens,
     'Existing named/unnamed records and hashes remain byte-for-byte equivalent, without migration');
-  for (const secret of [token, agent, fresh.secret, named.secret, unnamed.secret]) assert.ok(!JSON.stringify(registry).includes(secret));
+  for (const secret of [token, agent, freshSecret, named.secret, unnamed.secret]) assert.ok(!JSON.stringify(registry).includes(secret));
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#nav-toggle').click();
   await contextAction(await currentRow(), 'Folder API');
-  await readyKey();
-  assert.equal(await page.locator('#api-secret').inputValue(), fresh.secret);
+  await readyPrompt();
   assert.ok(await page.locator('#api-dialog').evaluate(element => element.getBoundingClientRect().width <= innerWidth), 'Compact API panel fits the mobile viewport');
-  assert.equal(issued.length, 2, 'Mobile rendering must reuse the existing key');
+  assert.equal(issued.length, 0, 'Mobile rendering must remain keyless');
   await closeApi();
   await page.locator('#folder-root').click();
   assert.equal(await page.locator('#folder-create').count(), 0);
@@ -332,20 +348,23 @@ try {
   await readOnly.goto(new URL('/?access=' + viewerKey, base).href);
   await readOnly.waitForFunction(() => document.documentElement.dataset.sync === 'ready');
   const viewerTokenRequests = [];
-  readOnly.on('request', request => { if (new URL(request.url()).pathname.includes('/tokens')) viewerTokenRequests.push(request); });
+  readOnly.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.includes('/tokens') || pathname.includes('/agent/requests')) viewerTokenRequests.push(request);
+  });
   await readOnly.locator(`.folder[data-entity-id="${created.id}"][data-path=""] > summary > .folder-name`).click();
   const beforeViewer = await readFile(registryPath, 'utf8');
   await contextAction(await currentRow(readOnly), 'Folder API', readOnly);
   assert.equal(await readOnly.locator('#api-admin').isVisible(), false);
-  assert.equal(await readOnly.locator('#api-secret').inputValue(), '');
   assert.equal(await readOnly.locator('#api-payload').inputValue(), '');
+  assert.equal(await readOnly.locator('#api-prompt-preview').innerText(), '');
   assert.equal(await readOnly.locator('#login').isVisible(), false, 'Opening read-only API must not promote or prompt the viewer');
-  assert.equal(viewerTokenRequests.length, 0, 'Viewer API must not even request token metadata');
+  assert.equal(viewerTokenRequests.length, 0, 'Viewer API must not request token or approval metadata');
   assert.equal(await readFile(registryPath, 'utf8'), beforeViewer);
   const forbidden = await readOnly.evaluate(async route => {
     const response = await fetch(route, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: null }) });
     return { status: response.status, body: await response.json() };
-  }, `/api/entities/${created.id}/tokens/${fresh.token.id}`);
+  }, `/api/entities/${created.id}/tokens/${freshTokenId}`);
   assert.equal(forbidden.status, 401, 'Viewers cannot change validity either');
   assert.deepEqual(Object.keys(forbidden.body), ['error']);
   await readOnly.locator('[data-close="api-dialog"]').click();
@@ -356,9 +375,9 @@ try {
   await readOnly.keyboard.press('Escape');
   await viewer.close();
   assert.deepEqual(errors, [], 'The folder UI must not emit browser errors');
-  // The host runner captures this pipe privately, executes the exact copied curl,
+  // The host runner captures this pipe privately, executes the exact picked-up curl,
   // and revokes the key afterward. Never print this JSON to a terminal or log.
-  process.stdout.write(JSON.stringify({ copyPayload, entityId: created.id, tokenId: fresh.token.id,
+  process.stdout.write(JSON.stringify({ copyPayload, pickupInstructions, entityId: created.id, tokenId: freshTokenId,
     path: '子文件夹/更深层/guides/example.html', legacyTokens: [named.token, unnamed.token] }));
 } finally {
   await browser.close();

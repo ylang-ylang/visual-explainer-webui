@@ -314,9 +314,10 @@ async function mutations() {
   const foreign = await createToken(b, 'Scoped editor B');
   const revoked = await createToken(a, 'Revoked editor');
   const beforeTokens = head();
+  const stripTokenRuntime = ({ accessCount, lastUsedAt, listeningCount, workingCount, state, ...rest }) => rest;
   const listed = (await api(`${entity(a)}/tokens`)).tokens;
-  assert.deepEqual([...listed].sort((left, right) => left.id.localeCompare(right.id)),
-    [agent.token, revoked.token].sort((left, right) => left.id.localeCompare(right.id)));
+  assert.deepEqual([...listed].map(stripTokenRuntime).sort((left, right) => left.id.localeCompare(right.id)),
+    [agent.token, revoked.token].map(stripTokenRuntime).sort((left, right) => left.id.localeCompare(right.id)));
   assert.ok(listed.every(value => !('secret' in value) && !('hash' in value)), 'Lists expose metadata only');
   assert.equal(head(), beforeTokens, 'Token listing must not create history');
   await request(`${entity(a)}/tokens/${revoked.token.id}`, { method: 'DELETE', status: 204 });
@@ -485,7 +486,8 @@ async function persistence() {
   assert.deepEqual(await api('/api/session', { auth: saved.agent.secret }), { role: 'agent', entityId: a });
   assert.deepEqual(await api('/api/session', { auth: saved.foreign.secret }), { role: 'agent', entityId: b });
   for (const secret of [saved.revoked.secret, saved.removed.secret]) await request('/api/session', { auth: secret, status: 401 });
-  assert.deepEqual((await api(`${entity(a)}/tokens`)).tokens, [saved.agent.token]);
+  const stripTokenRuntime = ({ accessCount, lastUsedAt, listeningCount, workingCount, state, ...rest }) => rest;
+  assert.deepEqual((await api(`${entity(a)}/tokens`)).tokens.map(stripTokenRuntime), [stripTokenRuntime(saved.agent.token)]);
   assert.equal((await request(file(a, saved.page.path), { auth: saved.agent.secret })).text, saved.source);
   assert.equal((await request(file(b, originalPath), { auth: saved.foreign.secret })).text, saved.otherSource);
   const stripUrl = ({ url, ...rest }) => rest;

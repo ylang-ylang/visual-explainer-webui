@@ -13,8 +13,9 @@ import {
   ReadResourceRequestSchema, ListPromptsRequestSchema, GetPromptRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { parse } from 'node-html-parser';
-import { ApiError, canonicalFilename, createCatalog, logicalPath, pageFilename, sourceFilename, sourcePairs } from './catalog.mjs';
+import { ApiError, canonicalFilename, createCatalog, entityId as validateEntityId, logicalPath, pageFilename, sourceFilename, sourcePairs } from './catalog.mjs';
 import { createAccounts, createShares } from './accounts.mjs';
+import { createAgentApprovalStore, MAX_REQUEST_BODY_BYTES } from './agent-approval.mjs';
 import { extractPageAnchors, resolveCommentWhere } from './anchors.mjs';
 import { createComments, createCommentsStore, formatCommentsSummary, normalizeAuthor, normalizeWhere } from './comments.mjs';
 import { createEventHub } from './events.mjs';
@@ -47,7 +48,12 @@ const watchScript = await readFile(new URL('./static/watch.sh', import.meta.url)
 const viewerKey = createHmac('sha256', token).update('viewer-access').digest('hex');
 const sessionLifetime = 7 * 24 * 60 * 60;
 const catalog = await createCatalog(outputDir);
-const tokens = await createTokens(outputDir, catalog);
+const events = createEventHub({ initialEventId: Date.now() * 1000 });
+const skillEvents = createEventHub({ initialEventId: Date.now() * 1000 });
+const tokens = await createTokens(outputDir, catalog, {
+  onExpiryUpdated: (tokenId, expiresAt) => events.updateTokenExpiry(tokenId, expiresAt),
+});
+const approvals = createAgentApprovalStore();
 const comments = await createComments(outputDir);
 const skillComments = await createCommentsStore(outputDir, {
   storeFile: '.skills-comments.json',
@@ -55,8 +61,6 @@ const skillComments = await createCommentsStore(outputDir, {
 });
 const accounts = await createAccounts(outputDir);
 const shares = await createShares(outputDir);
-const events = createEventHub({ initialEventId: Date.now() * 1000 });
-const skillEvents = createEventHub({ initialEventId: Date.now() * 1000 });
 let inFlightRender = null;
 let renderQueueTail = Promise.resolve();
 function runRender(operation) {
@@ -2138,6 +2142,42 @@ const http = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/api/')) {
       const apiParts = url.pathname.split('/').slice(2).map(decodeSegment);
+      if (apiParts.length === 4 && apiParts[0] === 'entities' && apiParts[2] === 'agent' && apiParts[3] === 'requests' && req.method === 'POST') {
+        const targetEntityId = validateEntityId(apiParts[1]);
+        const body = await readJson(req, MAX_REQUEST_BODY_BYTES);
+        let entityExists = false;
+        try { catalog.entity(targetEntityId); entityExists = true; } catch {}
+        try {
+          const created = approvals.createRequest({ entityId: targetEntityId, entityExists, body, publicUrl });
+          return json(res, 201, created);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 429 && error.retryAfter) {
+            res.setHeader('Retry-After', String(error.retryAfter));
+          }
+          throw error;
+        }
+      }
+      if (apiParts.length === 5 && apiParts[0] === 'entities' && apiParts[2] === 'agent' && apiParts[3] === 'requests' && req.method === 'GET') {
+        const match = (req.headers.authorization ?? '').match(/^Bearer (.+)$/);
+        if (!match) {
+          res.setHeader('WWW-Authenticate', 'Bearer');
+          throw new ApiError(401, 'Invalid or missing poll token');
+        }
+        try {
+          const polled = approvals.pollRequest({
+            entityId: apiParts[1],
+            requestId: apiParts[4],
+            pollToken: match[1],
+            hasToken: tokenId => tokens.resolveById(tokenId).status === 'ok',
+          });
+          return json(res, polled.httpStatus, polled.body);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 401) {
+            res.setHeader('WWW-Authenticate', 'Bearer');
+          }
+          throw error;
+        }
+      }
       if (apiParts.length === 2 && apiParts[0] === 'skills' && apiParts[1] === 'events' && req.method === 'GET') {
         if (req.headers.origin && req.headers.origin !== publicUrl.origin) throw new ApiError(403, 'Unexpected Origin');
         const auth = identity(req);
@@ -2232,6 +2272,15 @@ const http = createServer(async (req, res) => {
         const [resource, id, action] = parts;
         if (resource === 'skills' && auth.role !== 'admin' && auth.role !== 'skill-editor') {
           throw new ApiError(403, 'Admin or skill editor access required');
+        }
+        const isAgentMgmtRoute =
+          (resource === 'agent' && id === 'requests' && parts.length === 2 && req.method === 'GET') ||
+          (resource === 'entities' && action === 'agent' && (
+            (parts.length === 4 && ['requests', 'prompt'].includes(parts[3]) && req.method === 'GET') ||
+            (parts.length === 6 && parts[3] === 'requests' && ['approve', 'deny'].includes(parts[5]) && req.method === 'POST')
+          ));
+        if (isAgentMgmtRoute && !isWorkspaceMember) {
+          throw new ApiError(403, 'Workspace member access required');
         }
         if (mutation && auth.role === 'viewer') throw new ApiError(401, 'Admin authentication required');
         if (mutation && isWorkspaceMember && !auth.bearer && req.headers.origin !== publicUrl.origin) throw new ApiError(403, 'Same-origin Origin required');
@@ -2728,6 +2777,56 @@ const http = createServer(async (req, res) => {
           }
           return json(res, 200, payload);
         }
+        if (resource === 'agent' && id === 'requests' && parts.length === 2 && req.method === 'GET') {
+          if (!isWorkspaceMember) throw new ApiError(403, 'Workspace member access required');
+          return json(res, 200, {
+            requests: approvals.listPending({ catalog, entityLabel: eid => entityPathLabel(eid) }),
+          });
+        }
+        if (resource === 'entities' && action === 'agent') {
+          if (!isWorkspaceMember) throw new ApiError(403, 'Workspace member access required');
+          if (parts.length === 4 && parts[3] === 'requests' && req.method === 'GET') {
+            catalog.entity(id);
+            return json(res, 200, {
+              requests: approvals.listPending({ entityId: id, catalog, entityLabel: eid => entityPathLabel(eid) }),
+            });
+          }
+          if (parts.length === 4 && parts[3] === 'prompt' && req.method === 'GET') {
+            const entity = catalog.entity(id);
+            const entityName = entityPathLabel(entity.id);
+            const fileParam = url.searchParams.get('file') || undefined;
+            const folderParam = url.searchParams.get('folder') || undefined;
+            const { prompt, requestUrl } = approvals.buildShortPrompt({
+              publicUrl,
+              entityId: entity.id,
+              entityName,
+              file: fileParam,
+              folder: folderParam,
+            });
+            return json(res, 200, { prompt, requestUrl, entityId: entity.id, entityName });
+          }
+          if (parts.length === 6 && parts[3] === 'requests' && parts[5] === 'approve' && req.method === 'POST') {
+            const entity = catalog.entity(id);
+            const body = await readOptionalJson(req, 4096);
+            fields(body, ['ttl_seconds', 'sliding', 'label'], []);
+            const result = await approvals.approveRequest({
+              entityId: id,
+              requestId: parts[4],
+              overrides: body,
+              entity: { ...entity, label: entityPathLabel(entity.id) },
+              approvedBy: auth.name || 'Owner',
+              createToken: (eid, name, expiresIn, opts) => tokens.create(eid, name, expiresIn, opts),
+              getTemplate: () => skills.getEffectiveDoc('webui/bootstrap-prompt.md'),
+              resolveFilename: (eid, relPath) => catalog.find(eid, relPath),
+              publicUrl,
+            });
+            return json(res, 200, result);
+          }
+          if (parts.length === 6 && parts[3] === 'requests' && parts[5] === 'deny' && req.method === 'POST') {
+            catalog.entity(id);
+            return json(res, 200, approvals.denyRequest({ entityId: id, requestId: parts[4] }));
+          }
+        }
         if (auth.role === 'agent') {
           const scoped = resource === 'entities' && id === auth.entityId &&
             ((action === 'tree' && parts.length === 3 && req.method === 'GET') ||
@@ -2799,6 +2898,7 @@ const http = createServer(async (req, res) => {
           if (pages.some(page => catalog.inScope(id, page.entityId)) || catalog.scopeFolders(id).length) throw new ApiError(409, 'Entity is not empty');
           // Revoke first: a partial failure can never leave live keys to a removed Entity.
           await tokens.revokeEntity(id);
+          approvals.revokeEntity(id);
           await catalog.remove(id, pages);
           events.disconnectByEntity(id, 'Folder deleted');
           await history.snapshot(`Delete entity ${id}`);
@@ -2831,20 +2931,38 @@ const http = createServer(async (req, res) => {
         }
         if (resource === 'entities' && action === 'tokens') {
           if (!isWorkspaceMember) throw new ApiError(auth.role === 'viewer' && mutation ? 401 : 403, 'Admin authentication required');
-          if (parts.length === 3 && req.method === 'GET') return json(res, 200, { tokens: tokens.list(id) });
+          if (parts.length === 3 && req.method === 'GET') {
+            const tokenActivity = events.tokenActivitySummary();
+            return json(res, 200, {
+              tokens: tokens.list(id).map(entry => {
+                const act = Object.hasOwn(tokenActivity, entry.id) ? tokenActivity[entry.id] : null;
+                return {
+                  ...entry,
+                  listeningCount: act?.listeningCount ?? 0,
+                  workingCount: act?.workingCount ?? 0,
+                  state: act?.state ?? 'idle',
+                };
+              }),
+            });
+          }
           if (parts.length === 3 && req.method === 'POST') {
-            const body = await readJson(req, 4096); fields(body, ['name', 'expiresIn'], []);
-            return json(res, 201, await tokens.create(id, body.name, body.expiresIn));
+            const body = await readJson(req, 4096); fields(body, ['name', 'expiresIn', 'sliding'], []);
+            return json(res, 201, await tokens.create(id, body.name, body.expiresIn, Object.hasOwn(body, 'sliding') ? { sliding: body.sliding } : {}));
           }
           if (parts.length === 4 && req.method === 'PATCH') {
-            const body = await readJson(req, 4096); fields(body, ['expiresIn'], ['expiresIn']);
-            const result = await tokens.setExpiry(id, parts[3], body.expiresIn);
+            const body = await readJson(req, 4096); fields(body, ['expiresIn', 'sliding'], []);
+            if (!Object.hasOwn(body, 'expiresIn') && !Object.hasOwn(body, 'sliding')) {
+              throw new ApiError(400, 'Expected expiresIn and/or sliding');
+            }
+            const result = await tokens.setExpiry(id, parts[3], body.expiresIn, Object.hasOwn(body, 'sliding') ? { sliding: body.sliding } : {});
             events.updateTokenExpiry(parts[3], result.token.expiresAt ?? null);
+            approvals.syncPickupForToken(parts[3], result.token, () => skills.getEffectiveDoc('webui/bootstrap-prompt.md'));
             return json(res, 200, result);
           }
           if (parts.length === 4 && req.method === 'DELETE') {
             await tokens.revoke(id, parts[3]);
             events.disconnectByToken(parts[3], 'Token revoked');
+            approvals.wipePickupForToken(parts[3]);
             return send(res, 204, '');
           }
         }
@@ -3340,6 +3458,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, async () => {
   stopping = true;
   events.closeAll();
   skillEvents.closeAll();
+  approvals.close();
   http.close();
   await history.flushPush?.(5000).catch(() => {});
   await closeThumbBrowser();

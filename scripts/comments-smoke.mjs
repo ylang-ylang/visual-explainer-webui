@@ -410,7 +410,10 @@ try {
   await page.click('#viewer-api');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
   assert.equal(await page.locator('#api-title').innerText(), 'Raft Demo / raft/architecture · API');
-  assert.ok((await page.locator('#api-payload').inputValue()).includes('/files/raft/architecture.html'));
+  assert.ok((await page.locator('#api-base').innerText()).includes('/files/raft/architecture.html'));
+  const fileApiPayload = await page.locator('#api-payload').inputValue();
+  assert.ok(fileApiPayload.includes('/agent/requests') && fileApiPayload.includes('"file":"raft/architecture.html"'), 'File API prompt must target keyless /agent/requests for this file');
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(fileApiPayload), false, 'File API prompt must never embed a ve_ key');
   const apiPayloadWasUnhidden = await page.evaluate(async () => {
     const field = document.getElementById('api-payload');
     let unhidden = false;

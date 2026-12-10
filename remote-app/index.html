@@ -42,6 +42,7 @@
       --primary-fg: #ffffff;
       --accent: #2458d6;
       --accent-hover: #1b45b0;
+      --accent-fg: #ffffff;
       --accent-soft: rgba(36, 88, 214, 0.09);
       --accent-soft-strong: rgba(36, 88, 214, 0.15);
       --accent-border: rgba(36, 88, 214, 0.34);
@@ -95,6 +96,7 @@
       --primary-fg: #0f1218;
       --accent: #6ea0ff;
       --accent-hover: #8fb6ff;
+      --accent-fg: #0f1218;
       --accent-soft: rgba(110, 160, 255, 0.13);
       --accent-soft-strong: rgba(110, 160, 255, 0.22);
       --accent-border: rgba(110, 160, 255, 0.38);
@@ -171,6 +173,8 @@
     .btn.bordered:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border-strong); }
     .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); font-weight: 600; }
     .btn.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--primary-fg); }
+    .btn.accent { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+    .btn.accent:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-fg); }
     .btn.icon-only { width: 30px; padding: 0; }
     .btn[aria-pressed="true"], .btn.active {
       background: var(--accent-soft);
@@ -598,6 +602,181 @@
     html:fullscreen { width: 100vw; height: 100vh; background: var(--bg); }
     html:fullscreen::backdrop { background: var(--bg); }
     html:fullscreen body { width: 100vw; height: 100vh; }
+
+    .approval-banner {
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--warn-border);
+      background: var(--warn-soft);
+      color: var(--ink);
+      font-size: 12.5px;
+      max-height: 240px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    .approval-banner-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .approval-banner-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex: none;
+    }
+    .approval-banner-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .approval-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+    }
+    .approval-item.is-highlighted {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      box-shadow: 0 0 0 2px var(--accent-soft-strong);
+    }
+    .approval-info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 200px;
+      flex: 1 1 260px;
+    }
+    .approval-title-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .approval-agent-name {
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    .approval-code {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border: 1px solid var(--accent-border);
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      white-space: nowrap;
+    }
+    .approval-scope-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg);
+      color: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .approval-meta-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      font-size: 12px;
+      color: var(--ink-3);
+    }
+    .approval-expires {
+      font-size: 12px;
+      color: var(--warn);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .approval-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      flex: none;
+    }
+    .inline-ttl-select,
+    dialog select.inline-ttl-select {
+      width: auto;
+      min-width: 84px;
+      height: 30px;
+      padding: 0 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .inline-ttl-select:focus,
+    dialog select.inline-ttl-select:focus {
+      border-color: var(--accent);
+      background: var(--surface);
+      outline: none;
+    }
+    .inline-sliding-label,
+    dialog label.inline-sliding-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin: 0;
+      padding: 0 4px;
+      height: 30px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .inline-sliding-label.is-disabled,
+    dialog label.inline-sliding-label.is-disabled {
+      opacity: .5;
+      cursor: default;
+    }
+    .inline-sliding-checkbox,
+    dialog input.inline-sliding-checkbox {
+      width: 15px;
+      height: 15px;
+      min-width: 15px;
+      margin: 0;
+      padding: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .inline-sliding-checkbox:disabled,
+    dialog input.inline-sliding-checkbox:disabled {
+      cursor: default;
+    }
 
     .history-banner {
       display: flex;
@@ -1388,6 +1567,7 @@
     #login .primary { width: 100%; height: 36px; margin-top: 14px; font-size: 13px; }
     #login-cancel { width: 100%; height: 34px; margin-top: 6px; }
     #login-error, .dialog-error { min-height: 16px; margin-top: 10px; color: var(--danger); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .dialog-error[data-tone="ok"] { color: var(--ok); font-weight: 500; }
     .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
     .dialog-actions .btn { height: 32px; padding: 0 12px; }
     .subtle { margin-top: 8px; color: var(--ink-3); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -1409,8 +1589,119 @@
     .field-row label { margin: 0; }
     .field-row .btn { height: 28px; padding: 0 9px; font-size: 12px; }
     #new-page-html { margin-top: 0; }
-    #api-secret { font-family: var(--font-mono); font-size: 12px; }
+    #api-dialog.panel { width: 660px; }
     #api-unlock { margin-top: 10px; }
+    .api-section {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .api-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .api-section-title-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .api-section-head h3 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .api-no-key-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 8px;
+      border: 1px solid var(--ok-border);
+      border-radius: 999px;
+      background: var(--ok-soft);
+      color: var(--ok);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .api-prompt-preview {
+      margin: 0;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 168px;
+      overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    .api-pending-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .key-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .key-row:last-child { border-bottom: 0; }
+    .key-row-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+    }
+    .key-row-info {
+      min-width: 0;
+      flex: 1 1 240px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .key-metrics-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .key-metric-strong {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .key-metric-muted {
+      font-size: 12px;
+      color: var(--ink-3);
+    }
+    .key-row-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      flex: none;
+    }
+    .key-pill.is-sliding {
+      border-color: var(--accent-border);
+      background: var(--surface-2);
+      color: var(--accent);
+    }
 
     #versions-list { margin-top: 12px; }
     .version-row { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--border); }
@@ -2270,6 +2561,9 @@
         box-shadow: var(--shadow-lg);
       }
       .search input, dialog input, dialog select { font-size: 16px; }
+      dialog select.inline-ttl-select { height: 34px; font-size: 14px; }
+      dialog input.inline-sliding-checkbox { width: 16px; height: 16px; min-width: 16px; }
+      .approval-banner { padding: 8px 10px; }
       .nav-backdrop { position: fixed; z-index: 20; inset: 0; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: rgba(0, 0, 0, 0.4); }
       .viewer-toolbar { padding: 0 10px; gap: 8px; }
       .viewer-actions { gap: 4px; }
@@ -2429,6 +2723,14 @@
         </div>
       </header>
 
+      <div id="approval-banner" class="approval-banner" role="region" aria-label="Pending agent approvals" hidden>
+        <div class="approval-banner-head">
+          <span class="approval-banner-dot" aria-hidden="true"></span>
+          <span id="approval-banner-summary">Pending agent approvals</span>
+        </div>
+        <div id="approval-banner-list" class="approval-banner-list"></div>
+      </div>
+
       <div id="history-banner" class="history-banner" hidden>
         <span id="history-label"></span>
         <button id="history-current" class="btn bordered" type="button">Back to current</button>
@@ -2570,24 +2872,39 @@
       <button class="btn icon-only" type="button" data-close="api-dialog" aria-label="Close">×</button>
     </div>
     <p id="api-base" class="code-field"></p>
+    <p id="api-scope" class="subtle"></p>
     <button id="api-unlock" class="btn bordered" type="button" hidden>Sign in</button>
     <section id="api-admin" hidden>
-      <label for="api-secret">Key</label>
-      <input id="api-secret" readonly autocomplete="off" spellcheck="false" aria-describedby="api-expiry">
-      <label for="api-validity">Expiration</label>
-      <select id="api-validity" aria-describedby="api-expiry">
-        <option value="86400">1 day</option>
-        <option value="604800" selected>7 days</option>
-        <option value="2592000">30 days</option>
-        <option value="none">Never</option>
-      </select>
-      <p id="api-expiry" class="subtle" aria-live="polite"></p>
-      <div class="dialog-actions">
-        <button id="copy-api" class="btn primary" type="button" disabled>Copy prompt &amp; commands</button>
+      <div id="api-prompt-section" class="api-section">
+        <div class="api-section-head">
+          <div class="api-section-title-group">
+            <h3>Agent Connection Prompt</h3>
+            <span class="api-no-key-pill">No key in chat</span>
+          </div>
+          <button id="copy-api" class="btn primary" type="button" disabled>Copy Agent prompt</button>
+        </div>
+        <pre id="api-prompt-preview" class="api-prompt-preview" tabindex="0" aria-label="Agent connection prompt preview"></pre>
+        <textarea id="api-payload" class="code-field" rows="6" readonly spellcheck="false" aria-label="Agent connection prompt" hidden></textarea>
       </div>
-      <textarea id="api-payload" class="code-field" rows="8" readonly spellcheck="false" aria-label="Prompt and commands" hidden></textarea>
+      <div id="api-pending-section" class="api-section" aria-labelledby="api-pending-heading">
+        <div class="api-section-head">
+          <div class="api-section-title-group">
+            <h3 id="api-pending-heading">Pending Approvals</h3>
+            <span id="api-pending-count" class="keys-section-count">0</span>
+          </div>
+        </div>
+        <div id="api-pending-list" class="api-pending-list"></div>
+      </div>
+      <div id="api-keys-section" class="api-section" aria-labelledby="api-keys-heading">
+        <div class="api-section-head">
+          <div class="api-section-title-group">
+            <h3 id="api-keys-heading">Active Keys</h3>
+            <span id="api-keys-count" class="keys-section-count">0</span>
+          </div>
+        </div>
+        <div id="api-keys-list" class="mgmt-list"></div>
+      </div>
     </section>
-    <p id="api-scope" class="subtle"></p>
     <p id="api-status" class="dialog-error" role="status"></p>
   </dialog>
 
@@ -2668,6 +2985,13 @@
       </div>
     </div>
     <p class="subtle">Scoped API keys and guest share links across the workspace. Revoking a key immediately disconnects active watchers.</p>
+    <section id="keys-pending-section" class="keys-section" aria-labelledby="keys-pending-heading" hidden>
+      <div class="keys-section-head">
+        <h3 id="keys-pending-heading">Pending Agent Approvals</h3>
+        <span id="keys-pending-count" class="keys-section-count">0</span>
+      </div>
+      <div id="keys-pending-list" class="api-pending-list"></div>
+    </section>
     <section id="keys-folder-section" class="keys-section" aria-labelledby="keys-folder-heading">
       <div class="keys-section-head">
         <h3 id="keys-folder-heading">Folder &amp; File API Keys</h3>
@@ -2846,8 +3170,19 @@
     let editContext = null;
     let newPageContext = null;
     let confirmation = null;
+    const APPROVAL_POLL_INTERVAL = 2500;
     let apiContext = null;
-    const apiKeys = new Map();
+    let apiDialogRequest = null;
+    let apiPendingRequests = [];
+    let apiHighlightScrolled = false;
+    let pendingAgentDeepLink = parseAgentDeepLink();
+    let agentDeepLinkPrompted = false;
+    let loginSucceeded = false;
+    let pendingApprovals = [];
+    const approvalDrafts = new Map();
+    let approvalPollTimer = null;
+    let approvalPollInFlight = false;
+    let approvalPollAbort = null;
     let versionsRequest = null;
     let dragging = null;
     let movePending = false;
@@ -3316,7 +3651,7 @@
       lastLibraryFilename = null;
       skillsExpanded.clear();
       bootstrapPromptTemplate = DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE;
-      apiKeys.clear();
+      stopApprovalPoll(true);
       role = 'viewer';
       currentAccount = null;
       unlocking = false;
@@ -4314,7 +4649,10 @@
         listState = 'ready';
         document.documentElement.dataset.sync = 'ready';
         updateControls();
-        if (isSkillsMode()) return true;
+        if (isSkillsMode()) {
+          consumePendingAgentDeepLink();
+          return true;
+        }
         if (currentFolder.entityId && (!data.entities.some(entity => entity.id === currentFolder.entityId)
           || (currentFolder.path && !treeFolders.some(folder => folder.entityId === currentFolder.entityId && folder.path === currentFolder.path)))) chooseFolder();
         const linked = pendingFilename && pages.find(page => page.filename === pendingFilename);
@@ -4334,6 +4672,7 @@
           syncIframeWiki();
         }
         renderList();
+        consumePendingAgentDeepLink();
         return true;
       } catch (error) {
         if (pageRequest !== request) return false;
@@ -4381,9 +4720,13 @@
         if (unlocking && !canEdit()) throw new Error('Account access key required.');
         const resume = afterUnlock;
         afterUnlock = null;
+        loginSucceeded = true;
         $('login').close();
         await reloadPages();
-        if (apiContext) await prepareApiKey(apiContext);
+        if (apiContext && $('api-dialog').open && canEdit()) {
+          updateApiDialogHeader(apiContext);
+          void loadApiDialogData(apiContext);
+        }
         resume?.();
       } catch (error) {
         $('login-error').textContent = errorMessage(error);
@@ -4396,7 +4739,18 @@
       }
     });
     $('login').addEventListener('cancel', event => { if (!authenticated || $('login-submit').disabled) event.preventDefault(); });
-    $('login').addEventListener('close', () => { $('key').value = ''; afterUnlock = null; });
+    $('login').addEventListener('close', () => {
+      const wasSuccess = loginSucceeded;
+      loginSucceeded = false;
+      $('key').value = '';
+      afterUnlock = null;
+      if (!wasSuccess && pendingAgentDeepLink && authenticated && !canEdit()) {
+        pendingAgentDeepLink = null;
+        agentDeepLinkPrompted = false;
+        clearAgentDeepLinkUrl();
+        notify('Sign in as a workspace member to review agent approval requests.');
+      }
+    });
     $('login-cancel').addEventListener('click', () => $('login').close());
     $('key').addEventListener('input', () => { $('key').removeAttribute('aria-invalid'); $('login-error').textContent = ''; });
 
@@ -4410,6 +4764,9 @@
         const response = await fetch('/api/logout', { method: 'POST', signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
         if (!response.ok) throw new Error(`Sign-out failed (${response.status}).`);
         $('search').value = '';
+        pendingAgentDeepLink = null;
+        agentDeepLinkPrompted = false;
+        clearAgentDeepLinkUrl();
         history.replaceState(null, '', location.pathname + location.search);
         showLogin();
       } catch (error) {
@@ -4522,10 +4879,15 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         stopListenersPoll();
+        pauseApprovalPoll();
         return;
       }
       if (!authenticated) return;
       syncListenersPoll();
+      syncApprovalPoll();
+      if ($('api-dialog').open && apiContext?.entityId && canEdit()) {
+        void loadApiDialogData(apiContext, { preserveScroll: true });
+      }
       if (isSkillsMode()) void loadSkillsOverview(true);
       else {
         void loadPages();
@@ -4992,15 +5354,25 @@
       updateDispatchBar();
       if (!editable) {
         setPickMode(false);
-        apiKeys.clear();
-        $('api-secret').value = '';
+        apiDialogRequest?.abort();
+        apiDialogRequest = null;
+        apiPendingRequests = [];
         $('api-payload').value = '';
+        $('api-prompt-preview').textContent = '';
+        $('api-pending-list').replaceChildren();
+        $('api-keys-list').replaceChildren();
+        $('api-pending-count').textContent = '0';
+        $('api-keys-count').textContent = '0';
+        $('copy-api').disabled = true;
       }
+      syncApprovalPoll();
     }
-    function configureLogin(admin) {
+    function configureLogin(admin, descriptionOverride = '') {
       unlocking = admin;
       $('login-title').textContent = 'Sign in';
-      $('login-description').textContent = admin ? 'Read-only session. Sign in to edit.' : 'Enter your access key.';
+      $('login-description').textContent = descriptionOverride || (admin
+        ? 'Read-only session. Sign in to edit.'
+        : (pendingAgentDeepLink ? 'Sign in as a workspace member to review this agent access request.' : 'Enter your access key.'));
       $('login-submit').textContent = 'Continue';
       $('login-cancel').hidden = !admin;
       $('login-error').textContent = '';
@@ -5400,162 +5772,935 @@
       }, 'Delete');
     }
 
-    /* Folder & File API Dialog */
-    function shellQuote(value) { return "'" + value.replaceAll("'", "'\\''") + "'"; }
-    function usableApiKey(key) {
-      return key?.secret && (!key.token.expiresAt || Date.now() < Date.parse(key.token.expiresAt));
+    /* Agent Device Approval & Folder/File API Dialog */
+    const AGENT_TTL_PRESETS = [
+      { value: '900', seconds: 900, label: '15m' },
+      { value: '3600', seconds: 3600, label: '1h' },
+      { value: '28800', seconds: 28800, label: '8h' },
+      { value: '86400', seconds: 86400, label: '24h' },
+      { value: '604800', seconds: 604800, label: '7d' },
+      { value: '2592000', seconds: 2592000, label: '30d' },
+    ];
+    function shellQuote(value) { return "'" + String(value).replaceAll("'", "'\\''") + "'"; }
+    function formatCustomTtlLabel(seconds) {
+      const s = Math.max(1, Math.round(seconds));
+      if (s % 86400 === 0) return `${s / 86400}d`;
+      if (s % 3600 === 0) return `${s / 3600}h`;
+      if (s % 60 === 0) {
+        const mins = s / 60;
+        if (mins < 60) return `${mins}m`;
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return m ? `${h}h ${m}m` : `${h}h`;
+      }
+      return `${s}s`;
     }
+    function formatRemainingTime(expiresAtIso) {
+      const ts = parseIsoTs(expiresAtIso);
+      if (!ts) return '';
+      const diffMs = ts - Date.now();
+      if (diffMs <= 0) return 'Expiring soon';
+      const secs = Math.ceil(diffMs / 1000);
+      if (secs < 60) return 'Expires in <1m';
+      const mins = Math.ceil(secs / 60);
+      if (mins < 60) return `Expires in ${mins}m`;
+      const hours = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      if (hours < 24) return remMins ? `Expires in ${hours}h ${remMins}m` : `Expires in ${hours}h`;
+      const days = Math.floor(hours / 24);
+      return `Expires in ${days}d`;
+    }
+    function formatRelativeTime(isoValue) {
+      const ts = parseIsoTs(isoValue);
+      if (!ts) return 'Never used';
+      const diffSec = Math.floor((Date.now() - ts) / 1000);
+      if (diffSec < 45) return 'just now';
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `${diffMin}m ago`;
+      const diffHour = Math.floor(diffMin / 60);
+      if (diffHour < 24) return `${diffHour}h ago`;
+      const diffDay = Math.floor(diffHour / 24);
+      if (diffDay < 30) return `${diffDay}d ago`;
+      return formatDate(isoValue);
+    }
+    function formatAccessCount(count) {
+      const n = Number.isFinite(count) ? count : 0;
+      return n === 1 ? '1 request' : `${n} requests`;
+    }
+    function normalizeApprovalRequest(raw) {
+      const requestId = String(raw?.request_id || raw?.requestId || '');
+      const entityId = String(raw?.entity_id || raw?.entityId || '');
+      const entityName = String(raw?.entity_name || raw?.entityName || folderLabel(entityId) || entityId);
+      const userCode = String(raw?.user_code || raw?.userCode || '');
+      const label = String(raw?.label || 'Agent');
+      const rawTtl = raw?.requested_ttl_seconds ?? raw?.ttl_seconds ?? raw?.ttlSeconds ?? 3600;
+      const ttlSeconds = rawTtl === null ? null : (Number.isInteger(Number(rawTtl)) && Number(rawTtl) >= 1 ? Number(rawTtl) : 3600);
+      const sliding = ttlSeconds === null ? false : Boolean(raw?.requested_sliding ?? raw?.sliding ?? false);
+      return {
+        requestId,
+        entityId,
+        entityName,
+        userCode,
+        label,
+        ttlSeconds,
+        sliding,
+        file: typeof raw?.file === 'string' ? raw.file : '',
+        folder: typeof raw?.folder === 'string' ? raw.folder : '',
+        createdAt: raw?.created_at || raw?.createdAt || '',
+        expiresAt: raw?.expires_at || raw?.expiresAt || '',
+      };
+    }
+    function getApprovalDraft(req) {
+      let draft = approvalDrafts.get(req.requestId);
+      if (!draft) {
+        draft = {
+          ttlSeconds: req.ttlSeconds,
+          sliding: req.ttlSeconds === null ? false : Boolean(req.sliding),
+        };
+        approvalDrafts.set(req.requestId, draft);
+      }
+      return draft;
+    }
+    function ensureSelectTtlOption(select, ttlSeconds) {
+      if (ttlSeconds === null || ttlSeconds === undefined) return;
+      const val = String(ttlSeconds);
+      if ([...select.options].some(opt => opt.value === val)) return;
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = formatCustomTtlLabel(ttlSeconds);
+      const noneOpt = [...select.options].find(item => item.value === 'none') || null;
+      select.insertBefore(opt, noneOpt);
+    }
+    function createTtlSelect(selectedTtlSeconds, ariaLabel) {
+      const select = document.createElement('select');
+      select.className = 'inline-ttl-select';
+      select.setAttribute('aria-label', ariaLabel);
+      const options = AGENT_TTL_PRESETS.map(p => ({ ...p }));
+      if (selectedTtlSeconds !== null && selectedTtlSeconds !== undefined && !options.some(o => o.seconds === selectedTtlSeconds)) {
+        options.push({
+          value: String(selectedTtlSeconds),
+          seconds: selectedTtlSeconds,
+          label: formatCustomTtlLabel(selectedTtlSeconds),
+        });
+        options.sort((a, b) => a.seconds - b.seconds);
+      }
+      for (const item of options) {
+        const opt = document.createElement('option');
+        opt.value = item.value;
+        opt.textContent = item.label;
+        select.append(opt);
+      }
+      const noneOpt = document.createElement('option');
+      noneOpt.value = 'none';
+      noneOpt.textContent = 'No expiry';
+      select.append(noneOpt);
+      select.value = selectedTtlSeconds === null ? 'none' : String(selectedTtlSeconds);
+      return select;
+    }
+    function createSlidingControl(checked, disabled, ariaLabel) {
+      const label = document.createElement('label');
+      label.className = 'inline-sliding-label' + (disabled ? ' is-disabled' : '');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.className = 'inline-sliding-checkbox';
+      input.checked = !disabled && Boolean(checked);
+      input.disabled = Boolean(disabled);
+      input.setAttribute('aria-label', ariaLabel);
+      const text = document.createElement('span');
+      text.textContent = 'Sliding';
+      label.append(input, text);
+      return { label, input };
+    }
+    function syncApprovalDraftAcrossUI(requestId, sourceEl = null) {
+      const draft = approvalDrafts.get(requestId);
+      if (!draft) return;
+      for (const row of document.querySelectorAll('.approval-item')) {
+        if (row.dataset.requestId !== requestId) continue;
+        const select = row.querySelector('.inline-ttl-select');
+        const checkbox = row.querySelector('.inline-sliding-checkbox');
+        const slideLabel = row.querySelector('.inline-sliding-label');
+        if (select && select !== sourceEl && select !== document.activeElement) {
+          ensureSelectTtlOption(select, draft.ttlSeconds);
+          select.value = draft.ttlSeconds === null ? 'none' : String(draft.ttlSeconds);
+        }
+        if (checkbox && checkbox !== sourceEl) {
+          const isNone = draft.ttlSeconds === null;
+          checkbox.disabled = isNone || row.dataset.busy === 'true';
+          checkbox.checked = isNone ? false : Boolean(draft.sliding);
+          slideLabel?.classList.toggle('is-disabled', checkbox.disabled);
+        }
+      }
+    }
+
+    function parseAgentDeepLink() {
+      try {
+        const params = new URLSearchParams(location.search);
+        const entityId = (params.get('agent') || '').trim();
+        const requestId = (params.get('req') || '').trim();
+        if (!entityId) return null;
+        return { entityId, requestId };
+      } catch {
+        return null;
+      }
+    }
+    function clearAgentDeepLinkUrl() {
+      try {
+        const url = new URL(location.href);
+        if (!url.searchParams.has('agent') && !url.searchParams.has('req')) return;
+        url.searchParams.delete('agent');
+        url.searchParams.delete('req');
+        const nextSearch = url.searchParams.toString();
+        const nextUrl = url.pathname + (nextSearch ? '?' + nextSearch : '') + url.hash;
+        history.replaceState(null, '', nextUrl);
+      } catch {}
+    }
+    function consumePendingAgentDeepLink() {
+      if (!pendingAgentDeepLink) return;
+      if (!authenticated || !canEdit()) {
+        if (!agentDeepLinkPrompted && !$('login').open) {
+          agentDeepLinkPrompted = true;
+          if (!authenticated) {
+            showLogin();
+          } else {
+            configureLogin(true, 'Sign in as a workspace member to review this agent access request.');
+            afterUnlock = null;
+            $('login').showModal();
+            $('key').focus();
+          }
+        }
+        return;
+      }
+      const target = pendingAgentDeepLink;
+      pendingAgentDeepLink = null;
+      agentDeepLinkPrompted = false;
+      clearAgentDeepLinkUrl();
+      const entityExists = entityCatalog.entities.some(entity => entity.id === target.entityId);
+      if (!entityExists) {
+        notify(`Folder "${target.entityId}" was not found.`);
+        return;
+      }
+      openApi({
+        kind: 'folder',
+        entityId: target.entityId,
+        path: '',
+        highlightRequestId: target.requestId || '',
+      });
+    }
+
+    function pauseApprovalPoll() {
+      clearInterval(approvalPollTimer);
+      approvalPollTimer = null;
+      approvalPollAbort?.abort();
+      approvalPollAbort = null;
+      approvalPollInFlight = false;
+    }
+    function stopApprovalPoll(clearState = false) {
+      pauseApprovalPoll();
+      if (clearState) {
+        pendingApprovals = [];
+        approvalDrafts.clear();
+        apiPendingRequests = [];
+        $('approval-banner').hidden = true;
+        $('approval-banner-list').replaceChildren();
+        if ($('keys-pending-section')) {
+          $('keys-pending-section').hidden = true;
+          $('keys-pending-count').textContent = '0';
+          $('keys-pending-list').replaceChildren();
+        }
+      }
+    }
+    function syncApprovalPoll() {
+      if (!authenticated || !canEdit()) {
+        stopApprovalPoll(true);
+        return;
+      }
+      if (document.hidden) {
+        pauseApprovalPoll();
+        return;
+      }
+      if (!approvalPollTimer) {
+        approvalPollTimer = setInterval(() => {
+          if (!document.hidden && authenticated && canEdit()) void refreshPendingApprovals();
+        }, APPROVAL_POLL_INTERVAL);
+        void refreshPendingApprovals();
+      }
+    }
+    function pruneApprovalDrafts() {
+      const liveIds = new Set(pendingApprovals.map(item => item.requestId));
+      for (const item of apiPendingRequests) liveIds.add(item.requestId);
+      for (const id of approvalDrafts.keys()) {
+        if (!liveIds.has(id)) approvalDrafts.delete(id);
+      }
+    }
+    async function refreshPendingApprovals() {
+      if (!authenticated || !canEdit() || approvalPollInFlight) return;
+      approvalPollInFlight = true;
+      const controller = new AbortController();
+      approvalPollAbort = controller;
+      try {
+        const response = await fetch('/api/agent/requests', {
+          cache: 'no-store',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT)]),
+        });
+        if (approvalPollAbort !== controller) return;
+        if (response.status === 401 || response.status === 403) {
+          stopApprovalPoll(true);
+          return;
+        }
+        if (!response.ok) return;
+        const data = await response.json();
+        if (approvalPollAbort !== controller || !authenticated || !canEdit()) return;
+        pendingApprovals = Array.isArray(data?.requests) ? data.requests.map(normalizeApprovalRequest) : [];
+        if ($('api-dialog').open && apiContext?.entityId) {
+          apiPendingRequests = pendingApprovals.filter(item => item.entityId === apiContext.entityId);
+          renderApiPendingSection();
+        }
+        pruneApprovalDrafts();
+        renderApprovalBanner();
+        if ($('keys-dialog').open) renderKeysPendingSection();
+      } catch {
+      } finally {
+        if (approvalPollAbort === controller) {
+          approvalPollAbort = null;
+          approvalPollInFlight = false;
+        }
+      }
+    }
+
+    function openApprovalDetails(req) {
+      if (!req?.entityId) return;
+      if (req.file) {
+        const matchedPage = pages.find(p => p.entityId === req.entityId && pagePath(p) === req.file);
+        if (matchedPage) {
+          const dir = req.file.includes('/') ? req.file.slice(0, req.file.lastIndexOf('/')) : '';
+          openApi({
+            kind: 'file',
+            entityId: req.entityId,
+            path: dir,
+            filePath: req.file,
+            page: matchedPage,
+            highlightRequestId: req.requestId,
+          });
+          return;
+        }
+      }
+      openApi({
+        kind: 'folder',
+        entityId: req.entityId,
+        path: req.folder || '',
+        highlightRequestId: req.requestId,
+      });
+    }
+
+    async function handleApprovalDecision(req, action, rowEl, errorTarget = null) {
+      if (!canEdit() || !req?.entityId || !req?.requestId) return;
+      const draft = getApprovalDraft(req);
+      rowEl.dataset.busy = 'true';
+      const controls = [...rowEl.querySelectorAll('button, select, input')];
+      for (const el of controls) el.disabled = true;
+      if (errorTarget) errorTarget.textContent = '';
+      try {
+        if (action === 'approve') {
+          const body = {
+            ttl_seconds: draft.ttlSeconds,
+            sliding: draft.ttlSeconds === null ? false : Boolean(draft.sliding),
+          };
+          await apiRequest(
+            entityRoute(req.entityId) + '/agent/requests/' + encodeURIComponent(req.requestId) + '/approve',
+            { method: 'POST', body },
+          );
+          notify(`Approved "${req.label}"`);
+        } else {
+          await apiRequest(
+            entityRoute(req.entityId) + '/agent/requests/' + encodeURIComponent(req.requestId) + '/deny',
+            { method: 'POST', body: {} },
+          );
+          notify(`Denied "${req.label}"`);
+        }
+        approvalDrafts.delete(req.requestId);
+        pendingApprovals = pendingApprovals.filter(item => item.requestId !== req.requestId);
+        apiPendingRequests = apiPendingRequests.filter(item => item.requestId !== req.requestId);
+        renderApprovalBanner();
+        if ($('keys-dialog').open) renderKeysPendingSection();
+        if ($('api-dialog').open && apiContext?.entityId) renderApiPendingSection();
+        void refreshPendingApprovals();
+        if ($('api-dialog').open && apiContext?.entityId) {
+          void loadApiDialogData(apiContext, { preserveScroll: true });
+        }
+        if ($('keys-dialog').open) {
+          void loadDistributedKeys();
+        }
+        void refreshListeners();
+      } catch (error) {
+        const msg = errorMessage(error);
+        if (errorTarget) {
+          if (errorTarget === $('api-status')) setApiStatus(msg, 'error');
+          else errorTarget.textContent = msg;
+        }
+        notify(msg);
+        if (error.status === 404 || error.status === 409 || error.status === 410) {
+          approvalDrafts.delete(req.requestId);
+          void refreshPendingApprovals();
+          if ($('api-dialog').open && apiContext?.entityId) void loadApiDialogData(apiContext, { preserveScroll: true });
+          if ($('keys-dialog').open) void loadDistributedKeys();
+        } else {
+          rowEl.dataset.busy = 'false';
+          const isNone = draft.ttlSeconds === null;
+          for (const el of controls) {
+            if (el.classList.contains('inline-sliding-checkbox')) el.disabled = isNone;
+            else el.disabled = false;
+          }
+        }
+      }
+    }
+
+    function createApprovalItemElement(req, { showEntityTag = true, showDetails = false, highlightRequestId = '', errorTarget = null } = {}) {
+      const draft = getApprovalDraft(req);
+      const row = document.createElement('div');
+      row.className = 'approval-item' + (highlightRequestId && req.requestId === highlightRequestId ? ' is-highlighted' : '');
+      row.dataset.requestId = req.requestId;
+      row.dataset.entityId = req.entityId;
+
+      const info = document.createElement('div');
+      info.className = 'approval-info';
+
+      const titleLine = document.createElement('div');
+      titleLine.className = 'approval-title-line';
+      const agentName = document.createElement('strong');
+      agentName.className = 'approval-agent-name';
+      agentName.textContent = req.label;
+      const codeEl = document.createElement('code');
+      codeEl.className = 'approval-code';
+      codeEl.textContent = req.userCode;
+      codeEl.title = 'Verification code';
+      titleLine.append(agentName, codeEl);
+      if (showEntityTag) {
+        const folderTag = document.createElement('span');
+        folderTag.className = 'key-scope-tag';
+        folderTag.textContent = req.entityName;
+        titleLine.append(folderTag);
+      }
+      if (req.file) {
+        const scopeTag = document.createElement('span');
+        scopeTag.className = 'approval-scope-tag';
+        scopeTag.textContent = stripHtmlExt(req.file);
+        scopeTag.title = req.file;
+        titleLine.append(scopeTag);
+      } else if (req.folder) {
+        const scopeTag = document.createElement('span');
+        scopeTag.className = 'approval-scope-tag';
+        scopeTag.textContent = req.folder + '/';
+        scopeTag.title = req.folder;
+        titleLine.append(scopeTag);
+      }
+      info.append(titleLine);
+
+      const metaLine = document.createElement('div');
+      metaLine.className = 'approval-meta-line';
+      const expEl = document.createElement('span');
+      expEl.className = 'approval-expires';
+      expEl.textContent = formatRemainingTime(req.expiresAt);
+      if (req.expiresAt) expEl.title = 'Request expires ' + formatDate(req.expiresAt);
+      metaLine.append(expEl);
+      info.append(metaLine);
+
+      const controls = document.createElement('div');
+      controls.className = 'approval-controls';
+
+      const ttlSelect = createTtlSelect(draft.ttlSeconds, `Key validity for ${req.label}`);
+      const isNone = draft.ttlSeconds === null;
+      const slidingCtrl = createSlidingControl(draft.sliding, isNone, `Sliding renewal for ${req.label}`);
+
+      ttlSelect.addEventListener('change', () => {
+        const nextTtl = ttlSelect.value === 'none' ? null : Number(ttlSelect.value);
+        draft.ttlSeconds = nextTtl;
+        if (nextTtl === null) {
+          draft.sliding = false;
+          slidingCtrl.input.checked = false;
+          slidingCtrl.input.disabled = true;
+          slidingCtrl.label.classList.add('is-disabled');
+        } else {
+          slidingCtrl.input.disabled = false;
+          slidingCtrl.label.classList.remove('is-disabled');
+        }
+        syncApprovalDraftAcrossUI(req.requestId, ttlSelect);
+      });
+      slidingCtrl.input.addEventListener('change', () => {
+        if (draft.ttlSeconds === null) {
+          slidingCtrl.input.checked = false;
+          slidingCtrl.input.disabled = true;
+          slidingCtrl.label.classList.add('is-disabled');
+          return;
+        }
+        draft.sliding = slidingCtrl.input.checked;
+        syncApprovalDraftAcrossUI(req.requestId, slidingCtrl.input);
+      });
+
+      const approveBtn = makeButton('Approve', () => {
+        void handleApprovalDecision(req, 'approve', row, errorTarget);
+      }, 'btn accent');
+      const denyBtn = makeButton('Deny', () => {
+        void handleApprovalDecision(req, 'deny', row, errorTarget);
+      }, 'btn danger-outline');
+
+      controls.append(ttlSelect, slidingCtrl.label, approveBtn, denyBtn);
+      if (showDetails) {
+        const detailsBtn = makeButton('Details', () => openApprovalDetails(req), 'btn bordered');
+        controls.append(detailsBtn);
+      }
+
+      row.append(info, controls);
+      return row;
+    }
+
+    function reconcilePendingList(container, items, options = {}) {
+      if (!items.length) {
+        if (options.emptyText) {
+          const existingEmpty = container.children.length === 1 && container.firstElementChild?.classList.contains('subtle');
+          if (!existingEmpty || container.firstElementChild.textContent !== options.emptyText) {
+            container.replaceChildren(renderEmptyKeysNote(options.emptyText));
+          }
+        } else {
+          container.replaceChildren();
+        }
+        return;
+      }
+      const existingById = new Map();
+      for (const child of [...container.children]) {
+        if (child.classList.contains('approval-item') && child.dataset.requestId) {
+          existingById.set(child.dataset.requestId, child);
+        } else {
+          child.remove();
+        }
+      }
+      const wantedIds = new Set(items.map(item => item.requestId));
+      for (const [id, el] of existingById) {
+        if (!wantedIds.has(id)) {
+          el.remove();
+          existingById.delete(id);
+        }
+      }
+      items.forEach((item, index) => {
+        let row = existingById.get(item.requestId);
+        if (!row) {
+          row = createApprovalItemElement(item, options);
+        } else {
+          const expEl = row.querySelector('.approval-expires');
+          if (expEl) expEl.textContent = formatRemainingTime(item.expiresAt);
+          const highlighted = Boolean(options.highlightRequestId && item.requestId === options.highlightRequestId);
+          row.classList.toggle('is-highlighted', highlighted);
+          const draft = getApprovalDraft(item);
+          const select = row.querySelector('.inline-ttl-select');
+          const checkbox = row.querySelector('.inline-sliding-checkbox');
+          const slideLabel = row.querySelector('.inline-sliding-label');
+          if (select && select !== document.activeElement && row.dataset.busy !== 'true') {
+            ensureSelectTtlOption(select, draft.ttlSeconds);
+            select.value = draft.ttlSeconds === null ? 'none' : String(draft.ttlSeconds);
+          }
+          if (checkbox && checkbox !== document.activeElement && row.dataset.busy !== 'true') {
+            const isNone = draft.ttlSeconds === null;
+            checkbox.disabled = isNone;
+            checkbox.checked = isNone ? false : Boolean(draft.sliding);
+            slideLabel?.classList.toggle('is-disabled', isNone);
+          }
+        }
+        const currentAtIndex = container.children[index];
+        if (currentAtIndex !== row) {
+          container.insertBefore(row, currentAtIndex || null);
+        }
+      });
+    }
+
+    function renderApprovalBanner() {
+      const banner = $('approval-banner');
+      if (!authenticated || !canEdit() || !pendingApprovals.length) {
+        banner.hidden = true;
+        $('approval-banner-list').replaceChildren();
+        return;
+      }
+      banner.hidden = false;
+      $('approval-banner-summary').textContent = pendingApprovals.length === 1
+        ? '1 pending agent approval'
+        : `${pendingApprovals.length} pending agent approvals`;
+      reconcilePendingList($('approval-banner-list'), pendingApprovals, {
+        showEntityTag: true,
+        showDetails: true,
+      });
+    }
+
+    function renderKeysPendingSection() {
+      const section = $('keys-pending-section');
+      if (!section) return;
+      if (!authenticated || !canEdit() || !pendingApprovals.length) {
+        section.hidden = true;
+        $('keys-pending-count').textContent = '0';
+        $('keys-pending-list').replaceChildren();
+        return;
+      }
+      section.hidden = false;
+      $('keys-pending-count').textContent = String(pendingApprovals.length);
+      reconcilePendingList($('keys-pending-list'), pendingApprovals, {
+        showEntityTag: true,
+        showDetails: false,
+        errorTarget: $('keys-error'),
+      });
+    }
+
+    function renderApiPendingSection() {
+      if (!apiContext?.entityId) return;
+      $('api-pending-count').textContent = String(apiPendingRequests.length);
+      reconcilePendingList($('api-pending-list'), apiPendingRequests, {
+        showEntityTag: false,
+        showDetails: false,
+        highlightRequestId: apiContext.highlightRequestId || '',
+        emptyText: 'No pending approval requests.',
+        errorTarget: $('api-status'),
+      });
+      if (apiContext.highlightRequestId && !apiHighlightScrolled) {
+        const target = $('api-pending-list').querySelector('.approval-item.is-highlighted');
+        if (target) {
+          apiHighlightScrolled = true;
+          target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    }
+
+    function initialTokenTtlSeconds(item) {
+      if (!item.expiresAt) return null;
+      if (Number.isInteger(item.ttlSeconds) && item.ttlSeconds >= 1) return item.ttlSeconds;
+      const remaining = Math.round((parseIsoTs(item.expiresAt) - Date.now()) / 1000);
+      return Math.max(1, Math.min(2592000, Number.isFinite(remaining) ? remaining : 3600));
+    }
+
+    function createFolderKeyRow(item, { entityId, showScopeTag = false, onClearError, onUpdated, onRevoked, onError } = {}) {
+      const targetEntityId = entityId || item.entityId;
+      const isActive = item.active !== undefined
+        ? Boolean(item.active)
+        : (!item.expiresAt || Date.now() < parseIsoTs(item.expiresAt));
+      const row = document.createElement('div');
+      row.className = 'key-row';
+      row.dataset.keyId = item.id;
+      row.dataset.entityId = targetEntityId;
+
+      const top = document.createElement('div');
+      top.className = 'key-row-top';
+
+      const info = document.createElement('div');
+      info.className = 'key-row-info';
+
+      const line = document.createElement('div');
+      line.className = 'version-title-line';
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = item.name;
+      line.append(nameEl);
+      if (showScopeTag) {
+        const scopeTag = document.createElement('span');
+        scopeTag.className = 'key-scope-tag';
+        scopeTag.textContent = item.entityName || folderLabel(targetEntityId) || targetEntityId;
+        line.append(scopeTag);
+      }
+      line.append(makeKeyActivePill(isActive));
+      const livePill = makeKeyLivePill(item);
+      if (livePill) line.append(livePill);
+      if (item.sliding) {
+        const slidingPill = document.createElement('span');
+        slidingPill.className = 'key-pill is-sliding';
+        slidingPill.textContent = 'Sliding';
+        line.append(slidingPill);
+      }
+      info.append(line);
+
+      const metrics = document.createElement('div');
+      metrics.className = 'key-metrics-line';
+      const accessEl = document.createElement('span');
+      accessEl.className = 'key-metric-strong';
+      accessEl.textContent = formatAccessCount(item.accessCount);
+      const lastActiveEl = document.createElement('span');
+      lastActiveEl.className = 'key-metric-muted';
+      lastActiveEl.textContent = item.lastUsedAt
+        ? `Last active ${formatRelativeTime(item.lastUsedAt)}`
+        : 'Never used';
+      if (item.lastUsedAt) lastActiveEl.title = formatDate(item.lastUsedAt);
+      const expiryEl = document.createElement('span');
+      expiryEl.className = 'key-metric-muted';
+      expiryEl.textContent = item.expiresAt ? `Expires ${formatDate(item.expiresAt)}` : 'No expiry';
+      metrics.append(accessEl, document.createTextNode('·'), lastActiveEl, document.createTextNode('·'), expiryEl);
+      if (item.approvedBy) {
+        const byEl = document.createElement('span');
+        byEl.className = 'key-metric-muted';
+        byEl.textContent = `Approved by ${item.approvedBy}`;
+        metrics.append(document.createTextNode('·'), byEl);
+      }
+      info.append(metrics);
+
+      const controls = document.createElement('div');
+      controls.className = 'key-row-controls';
+
+      let ttlSelect = null;
+      let slidingCtrl = null;
+      const revokeBtn = makeButton('Revoke', async () => {
+        revokeBtn.disabled = true;
+        if (ttlSelect) ttlSelect.disabled = true;
+        if (slidingCtrl) slidingCtrl.input.disabled = true;
+        if (onClearError) onClearError();
+        try {
+          await apiRequest(entityRoute(targetEntityId) + '/tokens/' + encodeURIComponent(item.id), { method: 'DELETE' });
+          notify('API key revoked');
+          if (onRevoked) await onRevoked();
+          void refreshListeners();
+        } catch (error) {
+          if (onError) onError(error);
+          revokeBtn.disabled = false;
+          if (ttlSelect) ttlSelect.disabled = false;
+          if (slidingCtrl) slidingCtrl.input.disabled = ttlSelect?.value === 'none';
+        }
+      }, 'btn bordered');
+
+      if (isActive) {
+        let currentTtl = initialTokenTtlSeconds(item);
+        let currentSliding = currentTtl === null ? false : Boolean(item.sliding);
+        ttlSelect = createTtlSelect(currentTtl, `TTL for ${item.name}`);
+        slidingCtrl = createSlidingControl(currentSliding, currentTtl === null, `Sliding expiry for ${item.name}`);
+
+        const applyTokenUpdate = async () => {
+          const prevTtl = currentTtl;
+          const prevSliding = currentSliding;
+          const nextExpiresIn = ttlSelect.value === 'none' ? null : Number(ttlSelect.value);
+          if (nextExpiresIn === null) {
+            slidingCtrl.input.checked = false;
+            slidingCtrl.input.disabled = true;
+            slidingCtrl.label.classList.add('is-disabled');
+          }
+          const nextSliding = nextExpiresIn === null ? false : slidingCtrl.input.checked;
+          ttlSelect.disabled = true;
+          slidingCtrl.input.disabled = true;
+          slidingCtrl.label.classList.add('is-disabled');
+          revokeBtn.disabled = true;
+          if (onClearError) onClearError();
+          try {
+            await apiRequest(entityRoute(targetEntityId) + '/tokens/' + encodeURIComponent(item.id), {
+              method: 'PATCH',
+              body: { expiresIn: nextExpiresIn, sliding: nextSliding },
+            });
+            currentTtl = nextExpiresIn;
+            currentSliding = nextSliding;
+            notify('Key settings updated');
+            if (onUpdated) await onUpdated();
+            void refreshListeners();
+          } catch (error) {
+            ensureSelectTtlOption(ttlSelect, prevTtl);
+            ttlSelect.value = prevTtl === null ? 'none' : String(prevTtl);
+            slidingCtrl.input.checked = prevTtl === null ? false : prevSliding;
+            ttlSelect.disabled = false;
+            slidingCtrl.input.disabled = prevTtl === null;
+            slidingCtrl.label.classList.toggle('is-disabled', prevTtl === null);
+            revokeBtn.disabled = false;
+            if (onError) onError(error);
+          }
+        };
+
+        ttlSelect.addEventListener('change', () => { void applyTokenUpdate(); });
+        slidingCtrl.input.addEventListener('change', () => { void applyTokenUpdate(); });
+        controls.append(ttlSelect, slidingCtrl.label);
+      }
+
+      controls.append(revokeBtn);
+      top.append(info, controls);
+      row.append(top);
+      return row;
+    }
+
     function openFileApi(page) {
       if (!page) return;
       const p = pagePath(page);
       const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
       openApi({ kind: 'file', entityId: page.entityId || null, path: dir, filePath: p, page });
     }
-    function updateApiExample(context) {
+    function buildLocalShortPrompt(context) {
+      if (!context?.entityId) return '';
+      const origin = location.origin;
+      const requestUrl = origin + entityRoute(context.entityId) + '/agent/requests';
+      const displayName = folderLabel(context.entityId) || context.entityId;
+      const isFile = context.kind === 'file' && Boolean(context.filePath);
+      const cleanFile = isFile ? context.filePath : '';
+      const cleanFolder = !isFile && context.path ? context.path : '';
+      const payload = { label: '<agent-name>: <brief-task>' };
+      if (cleanFile) payload.file = cleanFile;
+      else if (cleanFolder) payload.folder = cleanFolder;
+      const targetLine = cleanFile
+        ? `Connect to Visual Explainer diagram "${cleanFile}" in folder "${displayName}" (no key in chat):`
+        : cleanFolder
+          ? `Connect to Visual Explainer folder "${displayName} / ${cleanFolder}" (no key in chat):`
+          : `Connect to Visual Explainer folder "${displayName}" (no key in chat):`;
+      return [
+        targetLine,
+        `1. Run: curl -sS -X POST ${requestUrl} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(payload))}`,
+        '   Set a clear "label" (who you are + task). Optional: "ttl_seconds" (900/3600/28800/86400/604800/2592000, default 3600), "sliding" (true/false, default false).',
+        '2. Send me ONLY the user_code and approval_url to approve in Visual Explainer (never share poll_token or bearer token), then follow the returned instructions.',
+      ].join('\n');
+    }
+    function setApiPromptText(text) {
+      const value = typeof text === 'string' ? text : '';
+      $('api-prompt-preview').textContent = value;
+      $('api-payload').value = value;
+      $('copy-api').disabled = !value || !canEdit();
+    }
+    function setApiStatus(text, tone = 'error') {
+      const el = $('api-status');
+      el.textContent = text || '';
+      if (text && tone === 'ok') el.dataset.tone = 'ok';
+      else delete el.dataset.tone;
+    }
+    function updateApiDialogHeader(context) {
       const isFile = context.kind === 'file' && Boolean(context.page);
       if (!context.entityId) {
         $('api-base').textContent = isFile ? location.origin + '/api/pages/' + encodeURIComponent(context.page.filename) : '';
-        $('api-scope').textContent = 'Root diagrams do not have a scoped folder key. Move this diagram into a folder to issue a scoped API key.';
-        $('api-secret').value = '';
-        $('api-payload').value = '';
-        $('api-expiry').textContent = '';
-        $('api-validity').disabled = true;
-        $('copy-api').disabled = true;
+        $('api-scope').textContent = 'Root diagrams do not have a scoped folder API. Move this diagram into a folder to connect an agent.';
+        setApiPromptText('');
         return;
       }
       const base = location.origin + entityRoute(context.entityId);
-      const key = canEdit() ? apiKeys.get(context.entityId) : null;
-      const usable = usableApiKey(key);
       const targetPath = isFile ? context.filePath : [context.path, 'guides/example.html'].filter(Boolean).join('/');
       const targetUrl = location.origin + fileRoute(context.entityId, targetPath);
       $('api-base').textContent = isFile ? targetUrl : base;
       $('api-scope').textContent = isFile
-        ? 'Targets "' + displayPagePath(context.page) + '". Uses the scoped key for "' + folderLabel(context.entityId) + '" and all its subfolders.'
-        : 'Key covers "' + folderLabel(context.entityId) + '" and all its subfolders (not limited to the selected subfolder). Moving this folder keeps its endpoint and key unchanged.';
-      $('api-secret').value = usable ? key.secret : '';
-      $('api-validity').value = key?.expiresIn === null ? 'none' : String(key?.expiresIn ?? 604800);
-      $('api-validity').disabled = !usable || !!key.pending;
-      $('copy-api').disabled = !usable || !!key.pending;
-      $('api-expiry').textContent = usable ? (key.token.expiresAt ? 'Expires: ' + new Date(key.token.expiresAt).toLocaleString('en-US') : 'Never expires') : 'Generating key…';
-      const original = location.origin + '/api/visual-explainer';
-      const encFilename = isFile ? encodeURIComponent(context.page.filename) : '<filename>';
-      const encodedTargetPath = encodeURIComponent(targetPath);
-      const commentListUrl = isFile ? `${base}/comments?path=${encodedTargetPath}&status=open` : `${base}/comments?status=open`;
-      const commentListSuffix = isFile ? '' : ' (add `&path=<url-encoded-path>` for one diagram)';
-      const readSourceUrl = isFile ? targetUrl : `${base}/files/<path>`;
-      const replyPathArg = isFile ? JSON.stringify(targetPath) : '"<path>"';
-      const versionBase = `${location.origin}/api/pages/${encFilename}`;
-      const eventsBaseUrl = `${base}/events`;
-      const eventsStreamUrl = isFile
-        ? `${base}/events?path=${encodedTargetPath}&client=agent`
-        : `${base}/events?client=agent`;
-      const eventsOnceUrl = isFile
-        ? `${base}/events?path=${encodedTargetPath}&once=1&timeout=300&client=agent`
-        : `${base}/events?once=1&timeout=300&client=agent`;
-      const childPathExample = isFile ? `${stripHtmlExt(targetPath)}/<child>.html` : '<parent-stem>/<child>.html';
-      const templateVars = usable ? {
-        SCOPE_INTRO: isFile
-          ? `You have scoped HTTP access to the Visual Explainer diagram "${displayPagePath(context.page)}" and its parent folder "${folderLabel(context.entityId)}" (the scoped key covers the whole folder subtree, including creating and updating child pages). Use this key directly over HTTP — no MCP, repo clone, local skill install, or admin key is needed. Keep the key private.`
-          : `You have scoped HTTP access to a Visual Explainer folder ("${folderLabel(context.entityId)}" and its entire subfolder subtree, including creating child pages). Use this folder key directly over HTTP — no MCP, repo clone, local skill install, or admin key is needed. Keep the key private.`,
-        ENDPOINT_LIST: (isFile ? [
-          `- Diagram endpoint (\`GET\` current source / \`PUT\` update): ${targetUrl}`,
-          `- Folder API: ${base} (\`GET ${base}/tree\` lists all pages and child diagrams in this folder)`,
-          `- Logical path: ${targetPath}`,
-          `- Filename: ${context.page.filename}`,
-        ] : [
-          `- Folder API: ${base} (\`GET ${base}/tree\` lists all pages and child diagrams in this folder)`,
-          `- Read current source of any page: \`GET ${readSourceUrl}\``,
-          `- Example target path: ${targetPath} (relative to this folder; URL-encode each segment)`,
-        ]).join('\n'),
-        ORIGINAL_BASE: original,
-        VE_KEY_QUOTED: shellQuote(key.secret),
-        BUNDLE_URL_QUOTED: shellQuote(original + '/bundle?refs=kit,diagrams'),
-        TARGET_URL_QUOTED: shellQuote(targetUrl),
-        CHILD_PATH_EXAMPLE: childPathExample,
-        EVENTS_BASE_URL: eventsBaseUrl,
-        WATCH_SCOPE_NOTE: isFile ? `; or add \`--path ${shellQuote(targetPath)}\` to narrow to this diagram only` : '; add `--path \'<relpath>\'` only to narrow to one diagram',
-        EVENTS_ONCE_URL_QUOTED: shellQuote(eventsOnceUrl),
-        EVENTS_ONCE_NOTE: isFile ? '; omit `path=` to listen across the whole folder, including child diagrams' : '; add `&path=<url-encoded-path>` to narrow to one diagram',
-        COMMENT_LIST_URL: commentListUrl,
-        COMMENT_LIST_SUFFIX: commentListSuffix,
-        READ_SOURCE_URL: readSourceUrl,
-        BASE_URL: base,
-        REPLY_PATH_ARG: replyPathArg,
-        EVENTS_STREAM_URL: eventsStreamUrl,
-        VERSION_HINT: isFile ? '' : ' (use `page.filename` from `PUT` or `/tree`)',
-        VERSION_BASE: versionBase,
-      } : null;
-      const rawTemplate = (bootstrapPromptTemplate || DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE).replace(/\n+$/, '');
-      $('api-payload').value = usable
-        ? rawTemplate.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, name) => (Object.hasOwn(templateVars, name) ? templateVars[name] : match))
-        : '';
+        ? 'Targets "' + displayPagePath(context.page) + '". Approved agent keys cover "' + folderLabel(context.entityId) + '" and all its subfolders.'
+        : 'Covers "' + folderLabel(context.entityId) + '" and all its subfolders. Moving this folder keeps its endpoint and approved keys unchanged.';
+      if (canEdit()) {
+        setApiPromptText(buildLocalShortPrompt(context));
+      } else {
+        setApiPromptText('');
+      }
+    }
+    function renderApiKeysSection(tokens, entityId) {
+      const sorted = [...tokens].sort((a, b) => {
+        const activeA = !a.expiresAt || Date.now() < parseIsoTs(a.expiresAt);
+        const activeB = !b.expiresAt || Date.now() < parseIsoTs(b.expiresAt);
+        if (activeA !== activeB) return activeA ? -1 : 1;
+        return parseIsoTs(b.createdAt) - parseIsoTs(a.createdAt);
+      });
+      $('api-keys-count').textContent = String(sorted.length);
+      const frag = document.createDocumentFragment();
+      for (const token of sorted) {
+        frag.append(createFolderKeyRow(token, {
+          entityId,
+          showScopeTag: false,
+          onClearError: () => setApiStatus(''),
+          onUpdated: async () => {
+            if (apiContext?.entityId === entityId && $('api-dialog').open) {
+              await loadApiDialogData(apiContext, { preserveScroll: true });
+            }
+            if ($('keys-dialog').open) void loadDistributedKeys();
+          },
+          onRevoked: async () => {
+            if (apiContext?.entityId === entityId && $('api-dialog').open) {
+              await loadApiDialogData(apiContext, { preserveScroll: true });
+            }
+            if ($('keys-dialog').open) void loadDistributedKeys();
+          },
+          onError: error => setApiStatus(errorMessage(error), 'error'),
+        }));
+      }
+      if (!sorted.length) {
+        frag.append(renderEmptyKeysNote('No active keys for this folder.'));
+      }
+      $('api-keys-list').replaceChildren(frag);
+    }
+    async function loadApiDialogData(context, { preserveScroll = false } = {}) {
+      if (!canEdit() || !context?.entityId || apiContext !== context || !$('api-dialog').open) return;
+      apiDialogRequest?.abort();
+      const request = new AbortController();
+      apiDialogRequest = request;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(REQUEST_TIMEOUT)]);
+      const entityId = context.entityId;
+      const promptParams = new URLSearchParams();
+      if (context.kind === 'file' && context.filePath) promptParams.set('file', context.filePath);
+      else if (context.path) promptParams.set('folder', context.path);
+      const promptQuery = promptParams.toString();
+      const promptPath = entityRoute(entityId) + '/agent/prompt' + (promptQuery ? '?' + promptQuery : '');
+      const requestsPath = entityRoute(entityId) + '/agent/requests';
+      const tokensPath = entityRoute(entityId) + '/tokens';
+      if (!preserveScroll && !$('api-keys-list').children.length) {
+        $('api-keys-list').textContent = 'Loading…';
+      }
+      const [promptRes, reqsRes, tokensRes] = await Promise.allSettled([
+        apiRequest(promptPath, { signal }),
+        apiRequest(requestsPath, { signal }),
+        apiRequest(tokensPath, { signal }),
+      ]);
+      if (apiDialogRequest !== request || apiContext !== context || !$('api-dialog').open) return;
+      apiDialogRequest = null;
+
+      if (promptRes.status === 'fulfilled' && typeof promptRes.value?.prompt === 'string' && promptRes.value.prompt) {
+        setApiPromptText(promptRes.value.prompt);
+      }
+      if (reqsRes.status === 'fulfilled') {
+        apiPendingRequests = Array.isArray(reqsRes.value?.requests)
+          ? reqsRes.value.requests.map(normalizeApprovalRequest)
+          : [];
+        renderApiPendingSection();
+      } else if (!request.signal.aborted) {
+        setApiStatus(errorMessage(reqsRes.reason), 'error');
+      }
+      if (tokensRes.status === 'fulfilled') {
+        const list = Array.isArray(tokensRes.value?.tokens) ? tokensRes.value.tokens : [];
+        renderApiKeysSection(list, entityId);
+      } else if (!request.signal.aborted) {
+        $('api-keys-list').replaceChildren();
+        setApiStatus(errorMessage(tokensRes.reason), 'error');
+      }
     }
     function openApi(context) {
       if (!context || (context.kind !== 'file' && !context.entityId)) return;
+      apiDialogRequest?.abort();
+      apiDialogRequest = null;
       apiContext = { ...context };
+      apiHighlightScrolled = false;
       $('api-title').textContent = (context.kind === 'file' && context.page
         ? displayPagePath(context.page)
         : folderLabel(context.entityId, context.path)) + ' · API';
-      $('api-status').textContent = '';
+      setApiStatus('');
       $('api-payload').hidden = true;
       updateControls();
-      updateApiExample(apiContext);
-      $('api-dialog').showModal();
-      if (apiContext.entityId) prepareApiKey(apiContext);
+      updateApiDialogHeader(apiContext);
+      if (canEdit() && apiContext.entityId) {
+        apiPendingRequests = pendingApprovals.filter(item => item.entityId === apiContext.entityId);
+        renderApiPendingSection();
+        $('api-keys-list').replaceChildren();
+        $('api-keys-count').textContent = '0';
+      } else {
+        apiPendingRequests = [];
+        $('api-pending-list').replaceChildren();
+        $('api-keys-list').replaceChildren();
+        $('api-pending-count').textContent = '0';
+        $('api-keys-count').textContent = '0';
+      }
+      if (!$('api-dialog').open) $('api-dialog').showModal();
+      if (canEdit() && apiContext.entityId) {
+        void loadApiDialogData(apiContext);
+      }
     }
     $('api-dialog').addEventListener('close', () => {
+      apiDialogRequest?.abort();
+      apiDialogRequest = null;
       apiContext = null;
-      $('api-secret').value = '';
+      apiPendingRequests = [];
+      apiHighlightScrolled = false;
+      $('api-prompt-preview').textContent = '';
       $('api-payload').value = '';
       $('api-payload').hidden = true;
-      $('api-status').textContent = '';
+      $('api-pending-list').replaceChildren();
+      $('api-keys-list').replaceChildren();
+      $('api-pending-count').textContent = '0';
+      $('api-keys-count').textContent = '0';
+      setApiStatus('');
     });
     $('api-unlock').addEventListener('click', () => requireAdmin(() => {}));
-    async function prepareApiKey(context) {
-      if (!canEdit() || !context?.entityId || apiContext !== context || !$('api-dialog').open) return;
-      let key = apiKeys.get(context.entityId);
-      if (!key) { key = { secret: '', token: null, expiresIn: 604800, pending: null }; apiKeys.set(context.entityId, key); }
-      if (!key.pending) key.pending = (async () => {
-        const promptSync = loadBootstrapPrompt();
-        if (key.secret) {
-          const data = await apiRequest(entityRoute(context.entityId) + '/tokens');
-          key.token = data.tokens.find(token => token.id === key.token.id);
-          if (!key.token || !usableApiKey(key)) key.secret = '';
-        }
-        if (!key.secret && apiKeys.get(context.entityId) === key && canEdit()) {
-          const data = await apiRequest(entityRoute(context.entityId) + '/tokens', {
-            method: 'POST', body: { expiresIn: key.expiresIn },
-          });
-          key.secret = data.secret;
-          key.token = data.token;
-        }
-        await promptSync;
-      })().finally(() => { key.pending = null; });
-      updateApiExample(context);
-      try { await key.pending; }
-      catch (error) { if (apiContext === context) $('api-status').textContent = errorMessage(error); }
-      finally { if (apiContext === context && $('api-dialog').open) updateApiExample(context); }
-    }
-    $('api-validity').addEventListener('change', async () => {
-      const context = apiContext;
-      const key = context && apiKeys.get(context.entityId);
-      if (!canEdit() || !usableApiKey(key) || key.pending) return;
-      const expiresIn = $('api-validity').value === 'none' ? null : Number($('api-validity').value);
-      $('api-status').textContent = '';
-      key.pending = apiRequest(entityRoute(context.entityId) + '/tokens/' + encodeURIComponent(key.token.id), {
-        method: 'PATCH', body: { expiresIn },
-      }).then(data => { key.token = data.token; key.expiresIn = expiresIn; }).finally(() => { key.pending = null; });
-      updateApiExample(context);
-      try { await key.pending; }
-      catch (error) { if (apiContext === context) $('api-status').textContent = errorMessage(error); }
-      finally { if (apiContext === context && $('api-dialog').open) updateApiExample(context); }
-    });
     async function copyApi(field) {
       const context = apiContext;
       if (!context || !canEdit()) return;
-      updateApiExample(context);
-      if ($('copy-api').disabled) return;
-      $('api-status').textContent = '';
+      if ($('copy-api').disabled || !field.value) return;
+      setApiStatus('');
       let copied = false;
       if (navigator.clipboard?.writeText) {
         try { await navigator.clipboard.writeText(field.value); copied = true; } catch {}
@@ -5570,9 +6715,9 @@
         if (copied && wasHidden) field.hidden = true;
       }
       if (copied) {
-        $('api-status').textContent = 'Copied';
+        setApiStatus('Copied', 'ok');
       } else {
-        $('api-status').textContent = 'Press Ctrl+C / ⌘C to copy.';
+        setApiStatus('Press Ctrl+C / ⌘C to copy.', 'error');
       }
     }
     $('copy-api').addEventListener('click', () => copyApi($('api-payload')));
@@ -7268,49 +8413,29 @@
       const shareList = data.shares || [];
       const skillKeys = Array.isArray(data.skillKeys) ? data.skillKeys : null;
 
+      renderKeysPendingSection();
+
       $('keys-folder-count').textContent = String(folderKeys.length);
       const folderFrag = document.createDocumentFragment();
       for (const item of folderKeys) {
-        const row = document.createElement('div');
-        row.className = 'mgmt-row';
-        row.dataset.keyId = item.id;
-        row.dataset.entityId = item.entityId;
-        const copy = document.createElement('div');
-        copy.className = 'row-copy';
-        const line = document.createElement('div');
-        line.className = 'version-title-line';
-        const nameEl = document.createElement('strong');
-        nameEl.textContent = item.name;
-        const scopeTag = document.createElement('span');
-        scopeTag.className = 'key-scope-tag';
-        scopeTag.textContent = item.entityName || item.entityId;
-        line.append(nameEl, scopeTag, makeKeyActivePill(Boolean(item.active)));
-        const livePill = makeKeyLivePill(item);
-        if (livePill) line.append(livePill);
-        copy.append(line);
-        const meta = document.createElement('small');
-        const expiryText = item.expiresAt ? `Expires ${formatDate(item.expiresAt)}` : 'No expiry';
-        meta.textContent = `Created ${formatDate(item.createdAt)} · ${expiryText}`;
-        copy.append(meta);
-        const actions = document.createElement('div');
-        actions.className = 'mgmt-actions';
-        const revokeBtn = makeButton('Revoke', async () => {
-          revokeBtn.disabled = true;
-          $('keys-error').textContent = '';
-          try {
-            await apiRequest(entityRoute(item.entityId) + '/tokens/' + encodeURIComponent(item.id), { method: 'DELETE' });
-            apiKeys.delete(item.entityId);
-            notify('API key revoked');
+        folderFrag.append(createFolderKeyRow(item, {
+          entityId: item.entityId,
+          showScopeTag: true,
+          onClearError: () => { $('keys-error').textContent = ''; },
+          onUpdated: async () => {
             await loadDistributedKeys();
-            void refreshListeners();
-          } catch (error) {
-            $('keys-error').textContent = errorMessage(error);
-            revokeBtn.disabled = false;
-          }
-        }, 'btn bordered');
-        actions.append(revokeBtn);
-        row.append(copy, actions);
-        folderFrag.append(row);
+            if ($('api-dialog').open && apiContext?.entityId === item.entityId) {
+              void loadApiDialogData(apiContext, { preserveScroll: true });
+            }
+          },
+          onRevoked: async () => {
+            await loadDistributedKeys();
+            if ($('api-dialog').open && apiContext?.entityId === item.entityId) {
+              void loadApiDialogData(apiContext, { preserveScroll: true });
+            }
+          },
+          onError: error => { $('keys-error').textContent = errorMessage(error); },
+        }));
       }
       if (!folderKeys.length) folderFrag.append(renderEmptyKeysNote('No folder or file API keys issued.'));
       $('keys-folder-list').replaceChildren(folderFrag);
@@ -7422,6 +8547,8 @@
       $('keys-error').textContent = '';
       $('keys-refresh').disabled = true;
       $('keys-skills-section').hidden = role !== 'admin';
+      renderKeysPendingSection();
+      void refreshPendingApprovals();
       if (!$('keys-folder-list').children.length) $('keys-folder-list').textContent = 'Loading…';
       if (!$('keys-shares-list').children.length) $('keys-shares-list').textContent = 'Loading…';
       if (role === 'admin' && !$('keys-skills-list').children.length) $('keys-skills-list').textContent = 'Loading…';

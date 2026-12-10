@@ -164,18 +164,23 @@ try {
   assert.equal(await page.locator('#api-title').innerText(), '操作流程 · API');
   assert.ok((await page.locator('#api-scope').innerText()).includes('Move this diagram into a folder'));
   await page.locator('[data-close="api-dialog"]').click();
-  // Folder-scoped file API targets that exact file and shares the folder's key.
+  // Folder-scoped file API targets that exact file using keyless Device Approval (zero auto-minted keys).
   await action(report(first), 'File API');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
   assert.equal(await page.locator('#api-title').innerText(), '研究项目 / 方案/架构总览 · API');
   assert.ok((await page.locator('#api-base').innerText()).includes('/files/' + encodeURIComponent('方案') + '/' + encodeURIComponent('架构总览.html')));
-  const fileSecret = await page.locator('#api-secret').inputValue();
   const filePayload = await page.locator('#api-payload').inputValue();
-  assert.ok(filePayload.includes(first.page.filename) && filePayload.includes(encodeURIComponent('方案/架构总览.html')));
+  assert.ok(filePayload.includes(`/api/entities/${a}/agent/requests`), 'File API prompt must use keyless /agent/requests');
+  assert.ok(filePayload.includes('"file":"方案/架构总览.html"'), 'File API prompt must include file scope');
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(filePayload), false, 'File API prompt must not contain any ve_ secret');
   await page.locator('[data-close="api-dialog"]').click();
   await action(folder(a), 'Folder API');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-  assert.equal(await page.locator('#api-secret').inputValue(), fileSecret, 'File API and Folder API must reuse the same scoped key');
+  const folderPayload = await page.locator('#api-payload').inputValue();
+  assert.ok(folderPayload.includes(`/api/entities/${a}/agent/requests`), 'Folder API prompt must use keyless /agent/requests');
+  assert.equal(folderPayload.includes('"file":'), false, 'Folder API prompt must not embed a file scope');
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(folderPayload), false, 'Folder API prompt must not contain any ve_ secret');
+  assert.equal((await api(folderRoute(a) + '/tokens')).tokens.length, 0, 'Opening File/Folder API must not auto-create tokens');
   await page.locator('[data-close="api-dialog"]').click();
   assert.equal(await page.locator('#open').count(), 0);
   assert.equal(await page.locator('#fullscreen').isDisabled(), false);
@@ -193,20 +198,35 @@ try {
   await page.frameLocator('#preview').getByRole('heading', { name: '架构总览', exact: true }).waitFor();
   await page.locator('#history-current').click();
   await page.frameLocator('#preview').getByRole('heading', { name: '架构总览 · 修订', exact: true }).waitFor();
-  // API retains the simplified key/validity/single-copy flow, including nested anchors.
+  // Keyless Device Approval + inline TTL management works cleanly on nested anchors too.
   await action(folder(c), 'Folder API');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
   assert.ok((await page.locator('#api-base').innerText()).endsWith(folderRoute(c)));
   assert.equal(await page.locator('#api-dialog button:visible').count(), 2);
-  assert.equal(await page.locator('#api-validity').inputValue(), '604800');
-  const secret = await page.locator('#api-secret').inputValue();
-  await page.locator('#api-validity').selectOption('86400');
-  await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-  assert.equal(await page.locator('#api-secret').inputValue(), secret);
+  assert.equal((await api(folderRoute(c) + '/tokens')).tokens.length, 0, 'Opening Folder API must not mint a token');
+  const nestedAgentReq = await (await fetch(new URL(folderRoute(c) + '/agent/requests', base), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Nested Anchor Agent', ttl_seconds: 604800, sliding: false }),
+  })).json();
   await page.locator('[data-close="api-dialog"]').click();
   await action(folder(c), 'Folder API');
-  await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-  assert.equal(await page.locator('#api-secret').inputValue(), secret);
+  const nestedPendingRow = page.locator(`#api-pending-list .approval-item[data-request-id="${nestedAgentReq.request_id}"]`);
+  await nestedPendingRow.waitFor({ state: 'visible' });
+  await nestedPendingRow.locator('.inline-ttl-select').selectOption('86400');
+  await nestedPendingRow.getByRole('button', { name: 'Approve', exact: true }).click();
+  await nestedPendingRow.waitFor({ state: 'detached' });
+  const nestedKeyRow = page.locator('#api-keys-list .key-row', { hasText: 'Nested Anchor Agent' });
+  await nestedKeyRow.waitFor({ state: 'visible' });
+  const nestedKeyId = await nestedKeyRow.getAttribute('data-key-id');
+  const patchWait = page.waitForResponse(r =>
+    new URL(r.url()).pathname === `${folderRoute(c)}/tokens/${nestedKeyId}` && r.request().method() === 'PATCH',
+  );
+  await nestedKeyRow.locator('.inline-ttl-select').selectOption('604800');
+  assert.equal((await patchWait).status(), 200);
+  await page.locator('[data-close="api-dialog"]').click();
+  await action(folder(c), 'Folder API');
+  await page.locator(`#api-keys-list .key-row[data-key-id="${nestedKeyId}"]`).waitFor({ state: 'visible' });
   assert.equal((await api(folderRoute(c) + '/tokens')).tokens.length, 1);
   await page.locator('[data-close="api-dialog"]').click();
   // Keyboard invocation, menu traversal, activation and Escape preserve row focus.
@@ -239,7 +259,10 @@ try {
   assert.equal(await page.locator('#page-title').innerText(), '空白草稿');
   await page.locator('#viewer-api').click();
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-  assert.ok((await page.locator('#api-payload').inputValue()).includes(encodeURIComponent('空白草稿.html')));
+  assert.ok((await page.locator('#api-base').innerText()).includes(encodeURIComponent('空白草稿.html')));
+  const newPagePayload = await page.locator('#api-payload').inputValue();
+  assert.ok(newPagePayload.includes('/agent/requests') && newPagePayload.includes('"file":"空白草稿.html"'));
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(newPagePayload), false);
   await page.locator('[data-close="api-dialog"]').click();
   await action(folder(c), 'New page');
   await page.locator('#new-page-name').fill('空白草稿');
@@ -353,15 +376,18 @@ try {
   await readOnly.goto(new URL('/?access=' + access, base).href);
   await readOnly.waitForFunction(() => document.documentElement.dataset.sync === 'ready');
   const requests = [];
-  readOnly.on('request', request => { if (new URL(request.url()).pathname.includes('/tokens')) requests.push(request); });
+  readOnly.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.includes('/tokens') || pathname.includes('/agent/requests')) requests.push(request);
+  });
   const before = await readFile(join(dir, '.tokens.json'), 'utf8');
   await folder(c, '', readOnly).click({ button: 'right' });
   assert.equal(await readOnly.locator('#context-menu').isVisible(), true, 'A queued scroll-into-view event must not dismiss a newly opened menu');
   assert.deepEqual(await readOnly.getByRole('menuitem').allTextContents(), ['Folder API']);
   await readOnly.getByRole('menuitem', { name: 'Folder API', exact: true }).click();
   assert.equal(await readOnly.locator('#api-admin').isVisible(), false);
-  assert.equal(await readOnly.locator('#api-secret').inputValue(), '');
   assert.equal(await readOnly.locator('#api-payload').inputValue(), '');
+  assert.equal(await readOnly.locator('#api-prompt-preview').innerText(), '');
   assert.equal(await readOnly.locator('#login[open]').count(), 0);
   await readOnly.locator('[data-close="api-dialog"]').click();
   await report(first, readOnly).click({ button: 'right' });

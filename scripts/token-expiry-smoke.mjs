@@ -106,8 +106,8 @@ try {
   assert.equal(edited.token.expiresAt, new Date(now + 2592000000).toISOString());
   const afterEdit = JSON.parse(await readFile(registryPath, 'utf8'));
   assert.equal(afterEdit.tokens.length, beforeEdit.tokens.length, 'Expiry edit must not accumulate keys');
-  const { expiresAt: beforeExpiry, ...beforeIdentity } = beforeEdit.tokens.find(entry => entry.id === editable.token.id);
-  const { expiresAt: afterExpiry, ...afterIdentity } = afterEdit.tokens.find(entry => entry.id === editable.token.id);
+  const { expiresAt: beforeExpiry, ttlSeconds: beforeTtl, ...beforeIdentity } = beforeEdit.tokens.find(entry => entry.id === editable.token.id);
+  const { expiresAt: afterExpiry, ttlSeconds: afterTtl, ...afterIdentity } = afterEdit.tokens.find(entry => entry.id === editable.token.id);
   assert.deepEqual(afterIdentity, beforeIdentity, 'Expiry changes preserve the key hash, ID, name and creation time');
   await request(`${route}/${editable.token.id}`, { method: 'PATCH', body: { expiresIn: null } });
   const defaults = await issue({});

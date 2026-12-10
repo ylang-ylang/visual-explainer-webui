@@ -326,14 +326,39 @@ try {
   });
   assert.equal(createdTpl.status, 201, createdTpl.text);
 
-  // Switch back to Library -> open File API -> verify overridden bootstrap-prompt.md is used!
+  // Verify overridden webui/bootstrap-prompt.md takes effect immediately in BOTH GET /api/visual-explainer/bootstrap-prompt
+  // AND the approved one-time pickup instructions (while File API dialog stays keyless)!
+  const bootOverrideRes = await req('/api/visual-explainer/bootstrap-prompt');
+  assert.equal(bootOverrideRes.status, 200);
+  assert.ok(bootOverrideRes.data.content.includes('CUSTOM_BOOTSTRAP_MARKER_E2E'), 'GET /api/visual-explainer/bootstrap-prompt must immediately return overridden webui/bootstrap-prompt.md');
+
   await page.click('#skills-back');
   await page.waitForSelector('#skills-sidebar', { state: 'hidden' });
   await page.waitForSelector('#preview:not([hidden])');
   await page.click('#viewer-api');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-  const dynamicPrompt = await page.locator('#api-payload').inputValue();
-  assert.ok(dynamicPrompt.includes('CUSTOM_BOOTSTRAP_MARKER_E2E'), 'File API prompt must immediately render overridden webui/bootstrap-prompt.md');
+  const keylessPrompt = await page.locator('#api-payload').inputValue();
+  assert.ok(keylessPrompt.includes(`/api/entities/${demoEntity.id}/agent/requests`), 'File API prompt must be keyless /agent/requests');
+  assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(keylessPrompt), false, 'File API prompt must not embed a raw ve_ key');
+
+  const bootApprovalReq = await req(`/api/entities/${demoEntity.id}/agent/requests`, {
+    method: 'POST', token: null, body: { label: 'Bootstrap Override Probe', ttl_seconds: 3600, sliding: false, file: 'arch.html' },
+  });
+  assert.equal(bootApprovalReq.status, 201, bootApprovalReq.text);
+  await page.click('[data-close="api-dialog"]');
+  await page.waitForSelector('#api-dialog', { state: 'hidden' });
+  await page.click('#viewer-api');
+  const bootPendingRow = page.locator(`#api-pending-list .approval-item[data-request-id="${bootApprovalReq.data.request_id}"]`);
+  await bootPendingRow.waitFor({ state: 'visible' });
+  await bootPendingRow.getByRole('button', { name: 'Approve', exact: true }).click();
+  await bootPendingRow.waitFor({ state: 'detached' });
+
+  const bootPickup = await req(`/api/entities/${demoEntity.id}/agent/requests/${bootApprovalReq.data.request_id}`, {
+    token: bootApprovalReq.data.poll_token,
+  });
+  assert.equal(bootPickup.status, 200, bootPickup.text);
+  const dynamicPrompt = bootPickup.data.instructions;
+  assert.ok(dynamicPrompt.includes('CUSTOM_BOOTSTRAP_MARKER_E2E'), 'Approved one-time pickup instructions must immediately render overridden webui/bootstrap-prompt.md');
   assert.ok(dynamicPrompt.includes('VE_KEY=\'ve_'), 'Overridden bootstrap prompt must still substitute {{VE_KEY_QUOTED}} cleanly');
   await page.click('[data-close="api-dialog"]');
   await page.waitForSelector('#api-dialog', { state: 'hidden' });

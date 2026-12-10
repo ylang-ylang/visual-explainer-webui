@@ -286,14 +286,31 @@ try {
     await ownerPage.waitForSelector('#comments-host-dot.is-listening[data-state="listening"]', { state: 'visible' });
     assert.equal(await ownerPage.locator('#comments-panel').isVisible(), false, 'Comments drawer must still be closed when toolbar dot activates');
 
-    // File API prompt includes zero-idle-token watch.sh background watcher, closed-loop updates & key-lifetime stop rules
+    // File API shows keyless short prompt; approved one-time pickup instructions include zero-idle-token watch.sh background watcher, closed-loop updates & key-lifetime stop rules
     await ownerPage.click('#viewer-api');
     await ownerPage.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-    const cachedFolderSecretBefore = await ownerPage.locator('#api-secret').inputValue();
-    assert.match(cachedFolderSecretBefore, /^ve_/);
-    const payloadText = await ownerPage.locator('#api-payload').inputValue();
-    assert.ok(payloadText.includes('/api/visual-explainer/watch.sh') && payloadText.includes(`./ve-watch.sh --url '${base.origin}/api/entities/${folderA.id}/events'`), 'Copied File API prompt must include watch.sh download and watcher command');
-    assert.ok(payloadText.includes('zero idle tokens') && payloadText.includes('key_expired') && payloadText.includes('--after <eventId>'), 'Copied File API prompt must instruct zero-idle-token watch.sh lifecycle and stop rules');
+    const shortPayloadText = await ownerPage.locator('#api-payload').inputValue();
+    assert.ok(shortPayloadText.includes(`/api/entities/${folderA.id}/agent/requests`), 'File API prompt must use keyless /agent/requests');
+    assert.ok(shortPayloadText.includes('"file":"report.html"'), 'File API prompt must scope to report.html');
+    assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(shortPayloadText), false, 'File API prompt must never embed a raw ve_ key');
+
+    const fileApprovalReq = await req(`/api/entities/${folderA.id}/agent/requests`, {
+      method: 'POST', token: null, body: { label: 'Events Watch Agent', ttl_seconds: 3600, sliding: false, file: 'report.html' },
+    });
+    assert.equal(fileApprovalReq.status, 201, fileApprovalReq.text);
+    const fileApprovalRes = await req(`/api/entities/${folderA.id}/agent/requests/${fileApprovalReq.data.request_id}/approve`, {
+      method: 'POST', body: {},
+    });
+    assert.equal(fileApprovalRes.status, 200, fileApprovalRes.text);
+    const approvedApiTokenId = fileApprovalRes.data.token.id;
+    const filePickup = await req(`/api/entities/${folderA.id}/agent/requests/${fileApprovalReq.data.request_id}`, {
+      token: fileApprovalReq.data.poll_token,
+    });
+    assert.equal(filePickup.status, 200, filePickup.text);
+    assert.match(filePickup.data.token, /^ve_/);
+    const payloadText = filePickup.data.instructions;
+    assert.ok(payloadText.includes('/api/visual-explainer/watch.sh') && payloadText.includes(`./ve-watch.sh --url '${base.origin}/api/entities/${folderA.id}/events'`), 'Approved File API instructions must include watch.sh download and watcher command');
+    assert.ok(payloadText.includes('zero idle tokens') && payloadText.includes('key_expired') && payloadText.includes('--after <eventId>'), 'Approved File API instructions must instruct zero-idle-token watch.sh lifecycle and stop rules');
     await ownerPage.click('[data-close="api-dialog"]');
 
     // Open comments panel -> verify 1 host & NO redundant Send button -> posting a comment directly wakes ?once=1 + SSE!
@@ -448,7 +465,7 @@ try {
     assert.equal('skillKeys' in aliceKeysApi.data, false, 'Regular user must NOT receive skillKeys in /api/keys');
     await alicePage.click('#keys-open');
     await alicePage.waitForSelector('#keys-dialog[open]');
-    await alicePage.waitForSelector('#keys-folder-list .mgmt-row');
+    await alicePage.waitForSelector('#keys-folder-list .key-row');
     assert.equal(await alicePage.locator('#keys-skills-section').isVisible(), false, 'Regular user must not see Skill Editor Keys section');
     await alicePage.click('[data-close="keys-dialog"]');
     await alicePage.waitForSelector('#keys-dialog', { state: 'hidden' });
@@ -572,7 +589,7 @@ try {
       assert.ok(minFontPx >= 12, `Expected all #keys-dialog fonts >= 12px, got ${minFontPx}px`);
 
       // Live folder watcher shows Active + green Listening pill; 1-click Revoke immediately kills live watcher (401)
-      const watchRow = ownerPage.locator(`#keys-folder-list .mgmt-row[data-key-id="${watchRevokeTok.token.id}"]`);
+      const watchRow = ownerPage.locator(`#keys-folder-list .key-row[data-key-id="${watchRevokeTok.token.id}"]`);
       await watchRow.waitFor({ state: 'visible' });
       assert.equal(await watchRow.locator('.key-pill.is-active').innerText(), 'Active');
       assert.equal(await watchRow.locator('.key-pill.is-listening[data-state="listening"]').innerText(), 'Listening');
@@ -582,14 +599,11 @@ try {
       assert.equal(watchRevokeRes.status, 401, 'Revoking via #keys-dialog must immediately disconnect live watcher');
       assert.match(watchRevokeRes.data.error, /revoked/i);
 
-      // Revoke the cached #viewer-api key for folderA and verify apiKeys cache is cleared
-      const allFolderTokens = (await req(`/api/entities/${folderA.id}/tokens`)).data.tokens;
-      const cachedTok = allFolderTokens.find(t => t.id !== keyAId);
-      assert.ok(cachedTok, 'Expected cached #viewer-api token for folderA');
-      const cachedRow = ownerPage.locator(`#keys-folder-list .mgmt-row[data-key-id="${cachedTok.id}"]`);
-      await cachedRow.waitFor({ state: 'visible' });
-      await cachedRow.getByRole('button', { name: 'Revoke' }).click();
-      await cachedRow.waitFor({ state: 'detached' });
+      // Revoke the device-approved folderA key via #keys-dialog
+      const approvedRow = ownerPage.locator(`#keys-folder-list .key-row[data-key-id="${approvedApiTokenId}"]`);
+      await approvedRow.waitFor({ state: 'visible' });
+      await approvedRow.getByRole('button', { name: 'Revoke' }).click();
+      await approvedRow.waitFor({ state: 'detached' });
 
       // Revoke guest share link directly from #keys-dialog
       const modalShareRow = ownerPage.locator(`#keys-shares-list .mgmt-row[data-share-id="${modalShare.share.id}"]`);
@@ -610,12 +624,13 @@ try {
       await ownerPage.click('[data-close="keys-dialog"]');
       await ownerPage.waitForSelector('#keys-dialog', { state: 'hidden' });
 
-      // Reopening #viewer-api on folderA must issue a brand new key (cached apiKeys entry cleared!)
+      // Reopening #viewer-api on folderA must stay keyless and not auto-mint any replacement key
       await ownerPage.click('#viewer-api');
       await ownerPage.waitForFunction(() => !document.querySelector('#copy-api').disabled);
-      const refreshedFolderSecret = await ownerPage.locator('#api-secret').inputValue();
-      assert.match(refreshedFolderSecret, /^ve_/);
-      assert.notEqual(refreshedFolderSecret, cachedFolderSecretBefore, 'Revoking via #keys-dialog must clear cached apiKeys for that entity');
+      await ownerPage.waitForFunction(() => document.querySelector('#api-keys-list')?.textContent !== 'Loading…');
+      assert.equal(await ownerPage.locator(`#api-keys-list .key-row[data-key-id="${approvedApiTokenId}"]`).count(), 0);
+      assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(await ownerPage.locator('#api-payload').inputValue()), false, 'Reopened #viewer-api must remain keyless');
+      assert.equal((await req(`/api/entities/${folderA.id}/tree`, { token: filePickup.data.token })).status, 401, 'Revoked approved token must return 401');
       await ownerPage.click('[data-close="api-dialog"]');
     } finally {
       skillSse.close();
