@@ -48,6 +48,21 @@ async function currentDenial(id, key, page, revision) {
   await api(`${pageRoute(page)}/restore`, { method: 'POST', body: { revision }, auth: key, status: 403 });
   assert.ok(!(await api(`${entity(id)}/tree`, { auth: key })).pages.some(value => value.filename === page.filename));
 }
+async function ensureExpanded(p, locator) {
+  for (;;) {
+    const closedAncestor = await locator.evaluate(el => {
+      const closed = [];
+      for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+        if (cur.matches('details.folder') && !cur.open) {
+          closed.push({ entityId: cur.dataset.entityId, path: cur.dataset.path });
+        }
+      }
+      return closed.length ? closed[closed.length - 1] : null;
+    });
+    if (!closedAncestor) break;
+    await p.locator(`.folder[data-entity-id="${closedAncestor.entityId}"][data-path="${closedAncestor.path}"] > summary`).first().click();
+  }
+}
 const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
 try {
   if (process.env.VE_ORGANIZE_PHASE === 'persistence') {
@@ -109,7 +124,9 @@ try {
     }, moveBody(c, '', a, ''));
     assert.equal(result, 401, 'Viewer cookie cannot mutate even with a forged drop request');
     await page.evaluate(() => { window.viewerDragStarts = 0; document.addEventListener('dragstart', () => { window.viewerDragStarts++; }); });
-    await page.locator(`.report[data-filename="${saved.anchoredPage.filename}"]`).dragTo(page.locator('#folder-root'));
+    const viewerAnchoredRow = page.locator(`.report[data-filename="${saved.anchoredPage.filename}"]`);
+    await ensureExpanded(page, viewerAnchoredRow);
+    await viewerAnchoredRow.dragTo(page.locator('#folder-root'));
     assert.equal(await page.evaluate(() => window.viewerDragStarts), 0, 'Viewer pointer attempt must not fire a native source gesture');
     assert.equal(await page.locator('#login[open]').count(), 0, 'Read-only drag must not introduce credential prompts');
     assert.deepEqual(stripUrls(await api('/api/tree')), stripUrls(saved.tree));
@@ -150,6 +167,7 @@ try {
     await page.locator('#login-submit').click();
     await page.locator('#login').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.documentElement.dataset.sync === 'ready');
+    assert.equal(await page.locator('#list .folder[open]').count(), 0, 'Sidebar folders must start collapsed on initial load');
     await page.evaluate(() => {
       window.gestures = { starts: 0, drops: 0, ends: 0 };
       for (const [event, key] of [['dragstart', 'starts'], ['drop', 'drops'], ['dragend', 'ends']]) {
@@ -159,6 +177,7 @@ try {
     const folder = (id, path = '') => page.locator(`.folder[data-entity-id="${id}"][data-path="${path}"] > summary`).first();
     const report = item => page.locator(`.report[data-filename="${item.filename}"]`);
     async function contextAction(row, name) {
+      await ensureExpanded(page, row);
       await row.click({ button: 'right' });
       await page.getByRole('menuitem', { name, exact: true }).click();
     }
@@ -167,6 +186,8 @@ try {
       await page.waitForFunction(() => !pageRequest && document.documentElement.dataset.sync === 'ready');
     }
     async function pointerStart(source, target) {
+      await ensureExpanded(page, source);
+      await ensureExpanded(page, target);
       await source.scrollIntoViewIfNeeded();
       const from = await source.boundingBox();
       await page.mouse.move(from.x + 30, from.y + from.height / 2);
@@ -194,6 +215,13 @@ try {
     }
     await pointerMove(report(diagram), folder(a, 'src/nested'));
     assert.equal((await api('/api/tree')).pages.find(value => value.filename === diagram.filename).path, 'src/nested/diagram.html');
+    // Hovering a dragged diagram over collapsed folder B auto-expands B so nested 'dest' becomes reachable!
+    assert.equal(await page.locator(`.folder[data-entity-id="${b}"][data-path=""]`).evaluate(el => el.open), false, 'Folder B should still be collapsed before drag hover');
+    await pointerStart(report(diagram), folder(b));
+    await page.waitForFunction(id => document.querySelector(`.folder[data-entity-id="${id}"][data-path=""]`)?.open === true, b, { timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await page.waitForFunction(() => !dragging && !pageRequest);
     await pointerMove(report(diagram), folder(b, 'dest'));
     assert.equal((await api('/api/tree')).pages.find(value => value.filename === diagram.filename).entityId, b);
     await pointerMove(report(diagram), page.locator('#folder-root'));
@@ -367,8 +395,11 @@ try {
     assert.equal(await api(file(b, 'dest/src/nested/plain.html'), { auth: keys[b] }), html('普通子树图解'));
     assert.equal(await api(file(b, 'dest/src/nested/锚定 C/anchored.html'), { auth: keys[b] }), html('锚定子树图解'));
     await refresh();
+    await page.evaluate(() => history.replaceState(null, '', location.pathname + location.search));
     await page.reload();
     await page.waitForFunction(() => document.documentElement.dataset.sync === 'ready');
+    assert.equal(await page.locator('#list .folder[open]').count(), 0, 'Reloading without hash must collapse all folders');
+    await ensureExpanded(page, report(plain));
     await report(plain).click();
     await page.waitForFunction(() => !document.querySelector('#preview').hidden);
     assert.ok((await page.locator('#page-meta').innerText()).includes('拖动 B / dest / src / nested/plain'), 'Breadcrumb composes anchored parent edges');
@@ -403,6 +434,7 @@ try {
     await fits();
     await page.locator('#nav-toggle').click();
     assert.equal(await page.locator('#library').getAttribute('aria-modal'), 'true');
+    await ensureExpanded(page, folder(c));
     await folder(c).locator('.folder-name').click();
     await contextAction(folder(c), 'Folder API');
     await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);

@@ -57,6 +57,11 @@ try {
   const folder = (id, path = '', p = page) => p.locator(`.folder[data-entity-id="${id}"][data-path="${path}"] > summary`);
   const report = (item, p = page) => p.locator(`.report[data-filename="${item.page.filename}"]`);
   const menu = page.locator('#context-menu');
+  async function ensureExpanded(id, path = '', p = page) {
+    const summary = folder(id, path, p);
+    const details = summary.locator('..');
+    if (!(await details.evaluate(node => node.open))) await summary.click();
+  }
   async function action(row, name, p = page) {
     await row.click({ button: 'right' });
     await p.getByRole('menuitem', { name, exact: true }).click();
@@ -71,6 +76,9 @@ try {
     await page.mouse.click(box.x + box.width - 6, box.y + box.height - 6, { button: 'right' });
     assert.equal(await menu.locator('.context-label').innerText(), 'Root');
   }
+  assert.equal(await page.locator('#list .folder[open]').count(), 0, 'Sidebar folders must start collapsed');
+  await ensureExpanded(a);
+  await ensureExpanded(a, '方案');
   assert.equal(await page.locator('#folder-create, #folder-api, #page-edit, #page-versions, .folder-action, .page-tools, .library-tools').count(), 0);
   assert.equal(await page.locator('.report-date, .report-file').count(), 0);
   assert.equal(await report(first).locator('.report-title').innerText(), '架构总览');
@@ -390,6 +398,8 @@ try {
   assert.equal(await readOnly.locator('#api-prompt-preview').innerText(), '');
   assert.equal(await readOnly.locator('#login[open]').count(), 0);
   await readOnly.locator('[data-close="api-dialog"]').click();
+  await ensureExpanded(a, '', readOnly);
+  await ensureExpanded(a, '方案', readOnly);
   await report(first, readOnly).click({ button: 'right' });
   assert.deepEqual(await readOnly.getByRole('menuitem').allTextContents(), ['Open', 'Version history', 'File API']);
   await readOnly.keyboard.press('Escape');

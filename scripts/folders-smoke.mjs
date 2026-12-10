@@ -68,6 +68,17 @@ try {
   for (const item of initial.pages.filter(item => item.entityId === null)) {
     assert.equal(await page.locator(`#list > .report[data-filename="${item.filename}"]`).count(), 1, 'Unassigned pages appear at the root');
   }
+  // Default collapsed sidebar: all folders start closed on no-hash load, and expansion does not persist across reload.
+  const initialFolderCount = await page.locator('#list .folder').count();
+  assert.ok(initialFolderCount > 0, 'Fixture must have at least one folder to verify default collapsed state');
+  assert.equal(await page.locator('#list .folder[open]').count(), 0, 'All folders must default to collapsed on initial no-hash load');
+  const firstInitialFolder = page.locator('#list > .folder').first();
+  await firstInitialFolder.locator(':scope > summary').click();
+  assert.equal(await firstInitialFolder.evaluate(el => el.open), true, 'Clicking collapsed folder summary must expand it');
+  await page.evaluate(() => history.replaceState(null, '', location.pathname + location.search));
+  await page.reload();
+  await page.waitForFunction(() => !pageRequest && document.documentElement.dataset.sync === 'ready');
+  assert.equal(await page.locator('#list .folder[open]').count(), 0, 'Reloading without hash must reset all folders to collapsed (no persisted expansion)');
 
   async function currentRow(p = page) {
     const current = await p.evaluate(() => currentFolder);
@@ -257,6 +268,17 @@ try {
   await page.locator(`.report[data-filename="${first.page.filename}"]`).click();
   await page.locator('#search').fill('');
   assert.equal(await page.locator('#folder-location').innerText(), '改名后的文件夹 / 子文件夹/更深层');
+  // Clicking #collapse-all immediately collapses all expanded folders and nested subfolders.
+  assert.ok(await page.locator('#list .folder[open]').count() >= 3, 'Ancestors of selected diagram should be expanded before collapse-all');
+  await page.locator('#collapse-all').click();
+  assert.equal(await page.locator('#list .folder[open]').count(), 0, 'Collapse all must immediately close all folders and subfolders');
+  // Deep-linking via #filename expands ONLY the target diagram's ancestor path while keeping other top-level folders collapsed.
+  await page.goto('about:blank');
+  await page.goto(base.href + '#' + encodeURIComponent(first.page.filename));
+  await page.waitForFunction(() => !pageRequest && document.documentElement.dataset.sync === 'ready');
+  const openKeys = await page.locator('#list .folder[open]').evaluateAll(els => els.map(el => `${el.dataset.entityId}:${el.dataset.path}`).sort());
+  assert.deepEqual(openKeys, [`${created.id}:`, `${created.id}:子文件夹`, `${created.id}:子文件夹/更深层`].sort(),
+    'Deep-link #filename must expand only the target page ancestor chain and leave sibling top-level folders collapsed');
   await contextAction(page.locator(`.report[data-filename="${first.page.filename}"]`), 'Version history');
   const oldVersion = page.locator(`.version-row[data-revision="${first.revision}"]`);
   await oldVersion.getByRole('button', { name: 'Preview', exact: true }).click();

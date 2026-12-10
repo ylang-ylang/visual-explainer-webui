@@ -260,7 +260,11 @@ try {
     await settled();
     loggedIn = true;
 
-    // Sidebar merges system.html + system/ into a .wiki-branch!
+    // Sidebar merges system.html + system/ into a .wiki-branch, defaulting to collapsed!
+    assert.equal(await page.locator('#list .folder[open]').count(), 0, 'Folders must default to collapsed');
+    assert.equal(await page.locator('#list .wiki-branch[data-open="true"]').count(), 0, 'Wiki branches must default to collapsed');
+    const archSummaryInit = page.locator(`details.folder[data-entity-id="${archId}"][data-path=""] > summary`);
+    await archSummaryInit.click();
     const sysBranch = page.locator(`.wiki-branch[data-entity-id="${archId}"][data-path="system"]`);
     assert.equal(await sysBranch.count(), 1, 'system.html + system/ must merge into one Wiki parent branch');
     assert.equal(await page.locator(`.folder[data-entity-id="${archId}"][data-path="system"]`).count(), 0, 'Merged folder must not render twice');
@@ -271,9 +275,14 @@ try {
     assert.equal(await gwBranch.count(), 1, 'api-gateway.html + api-gateway/ must merge recursively');
     assert.equal(await gwBranch.locator(`.report[data-filename="${bucket.page.filename}"]`).count(), 1);
 
-    // Chevron collapses/expands children without changing selection.
+    // Chevron expands/collapses children without changing selection (starts collapsed by default).
     await page.locator(`.report[data-filename="${sys.page.filename}"]`).click();
     await page.waitForFunction(() => !document.querySelector('#preview').hidden);
+    assert.equal(await sysBranch.getAttribute('data-open'), 'false');
+    assert.equal(await sysBranch.locator('> .wiki-children').isVisible(), false);
+    await sysBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
+    assert.equal(await sysBranch.getAttribute('data-open'), 'true');
+    assert.equal(await sysBranch.locator('> .wiki-children').isVisible(), true);
     await sysBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
     assert.equal(await sysBranch.getAttribute('data-open'), 'false');
     assert.equal(await sysBranch.locator('> .wiki-children').isVisible(), false);
@@ -391,8 +400,10 @@ try {
     const sysRow = page.locator(`.report[data-filename="${sys.page.filename}"]`);
     const gwRow = page.locator(`.report[data-filename="${gw.page.filename}"]`);
     const bucketRow = page.locator(`.report[data-filename="${bucket.page.filename}"]`);
-    // Collapse api-gateway branch so child token-bucket is hidden while verifying rollup on collapsed parent page!
-    await gwBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
+    // Ensure api-gateway branch is collapsed so child token-bucket is hidden while verifying rollup on collapsed parent page!
+    if ((await gwBranch.getAttribute('data-open')) === 'true') {
+      await gwBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
+    }
     assert.equal(await gwBranch.getAttribute('data-open'), 'false');
 
     const childC1 = await api(`/api/pages/${encodeURIComponent(bucket.page.filename)}/comments`, {
@@ -570,6 +581,12 @@ try {
     assert.equal(await rowOf(entityLeaf).getAttribute('data-drop-entity-id'), archId);
     assert.equal(await rowOf(entityLeaf).getAttribute('data-drop-path'), 'dgl-entity');
     assert.equal(await rowOf(entityLeaf).getAttribute('data-drop-page-filename'), entityLeaf.page.filename);
+
+    // Expand dgl-workflow Wiki branch (defaults to collapsed) before operating on its children.
+    const wfBranch = page.locator(`.wiki-branch[data-entity-id="${archId}"][data-path="dgl-workflow"]`);
+    assert.equal(await wfBranch.getAttribute('data-open'), 'false', 'Newly populated Wiki branch must default to collapsed');
+    await wfBranch.locator('> .wiki-parent-row > .wiki-chevron').click();
+    assert.equal(await wfBranch.getAttribute('data-open'), 'true');
 
     // Move dialog suggests nesting under leaf page dgl-entity too!
     await rowOf(step1).click({ button: 'right' });

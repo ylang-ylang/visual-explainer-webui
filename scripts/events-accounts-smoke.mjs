@@ -279,7 +279,7 @@ try {
     await ownerPage.goto(base.href);
     await ownerPage.fill('#key', adminToken);
     await ownerPage.click('#login-submit');
-    await ownerPage.waitForSelector('.report[aria-current="page"]');
+    await ownerPage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
     await ownerPage.waitForSelector('#preview:not([hidden])');
 
     // Top-toolbar host status dot lights up GREEN automatically even while Comments drawer is CLOSED!
@@ -451,7 +451,7 @@ try {
     await alicePage.goto(base.href);
     await alicePage.fill('#key', aliceSecret);
     await alicePage.click('#login-submit');
-    await alicePage.waitForSelector('.report[aria-current="page"]');
+    await alicePage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
 
     // Alice sees shared Root, her name, NO Users button, YES Keys button (without Skill Editor Keys), denied /api/accounts (403)
     assert.equal(await alicePage.locator('#account-self-name').innerText(), 'Alice');
@@ -546,7 +546,7 @@ try {
     try {
       const viewerPage = await viewerCtx.newPage();
       await viewerPage.goto(new URL(`/?access=${viewerKey}`, base).href);
-      await viewerPage.waitForSelector('.report[aria-current="page"]');
+      await viewerPage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
       assert.equal(await viewerPage.locator('#keys-open').isVisible(), false, 'Viewer must not see Keys button');
     } finally {
       await viewerCtx.close();
@@ -669,6 +669,8 @@ try {
         const item = pages.find(p => p.filename === fn);
         item.url = `${location.origin}/pages/t/1000/${'0'.repeat(64)}/${encodeURIComponent(fn)}`;
       }, secondFilename);
+      const folderADetails = ownerPage.locator(`.folder[data-entity-id="${folderA.id}"][data-path=""]`);
+      if (!(await folderADetails.evaluate(el => el.open))) await folderADetails.locator(':scope > summary').click();
       await ownerPage.locator(`.report[data-filename="${secondFilename}"]`).click();
       await ownerPage.frameLocator('#preview').getByRole('heading', { name: 'Second Ticket Page', exact: true }).waitFor();
       assert.ok(refreshHits.length >= 1, 'Clicking a page with an expired cached ticket must auto-refresh via GET /api/pages/<filename>');

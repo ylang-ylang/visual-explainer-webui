@@ -93,7 +93,7 @@ try {
   await userPage.goto(base.href);
   await userPage.fill('#key', userSecret);
   await userPage.click('#login-submit');
-  await userPage.waitForSelector('.report[aria-current="page"]');
+  await userPage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
   userLoggedIn = true;
   assert.equal(await userPage.locator('#skills-open').isVisible(), false, 'Regular user must NOT see #skills-open');
   assert.equal(await userPage.locator('#accounts-open').isVisible(), false, 'Regular user must NOT see #accounts-open');
@@ -108,7 +108,7 @@ try {
   const viewerErrors = [];
   viewerPage.on('pageerror', err => viewerErrors.push(err.message));
   await viewerPage.goto(`${base.origin}/?access=${viewerKey}`);
-  await viewerPage.waitForSelector('.report[aria-current="page"]');
+  await viewerPage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
   assert.equal(await viewerPage.locator('#skills-open').isVisible(), false, 'Viewer must NOT see #skills-open');
   assert.equal(await viewerPage.evaluate(async () => (await fetch('/api/skills')).status), 403, 'Viewer must receive 403 on /api/skills');
   assert.deepEqual(viewerErrors, [], `Viewer session errors: ${viewerErrors.join('; ')}`);
@@ -125,7 +125,7 @@ try {
   await page.goto(base.href);
   await page.fill('#key', adminToken);
   await page.click('#login-submit');
-  await page.waitForSelector('.report[aria-current="page"]');
+  await page.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
   await page.waitForSelector('#preview:not([hidden])');
   loggedIn = true;
 

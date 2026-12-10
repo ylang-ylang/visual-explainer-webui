@@ -90,6 +90,10 @@ try {
   const settled = () => page.waitForFunction(() => !pageRequest && document.documentElement.dataset.sync === 'ready');
   await settled();
   const row = name => page.locator(`.report[data-filename="${name}"]`);
+  for (const [id, path] of [['delete-parent', ''], ['delete-child', ''], ['delete-child', 'nested']]) {
+    const details = page.locator(`.folder[data-entity-id="${id}"][data-path="${path}"]`);
+    if (!(await details.evaluate(node => node.open))) await details.locator(':scope > summary').click();
+  }
   await row(keep.page.filename).click();
   await page.frameLocator('#preview').getByRole('heading', { name: '保留的图解', exact: true }).waitFor();
   const before = { head: git('rev-parse', 'main'), catalog: await bytes('.entities.json'), names: await readdir(dir), html: await bytes(nested.page.filename) };

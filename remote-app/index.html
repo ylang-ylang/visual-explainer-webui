@@ -237,6 +237,7 @@
       height: var(--bar-h);
       padding: 0 10px 0 16px;
     }
+    .library-bar-actions { display: flex; align-items: center; gap: 2px; flex: none; }
     .brand { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 13.5px; font-weight: 650; letter-spacing: -.015em; color: var(--ink); }
     .brand-mark {
       display: grid;
@@ -2584,9 +2585,14 @@
           <span class="brand-mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="16" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><path d="M14 15h6m-6 5h6"/></svg></span>
           <span>Visual Explainer</span>
         </div>
-        <button id="close-library" class="btn icon-only" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
-        </button>
+        <div class="library-bar-actions">
+          <button id="collapse-all" class="btn icon-only" type="button" aria-label="Collapse all folders" title="Collapse all folders">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 5 5 5 5-5"/><path d="m7 19 5-5 5 5"/></svg>
+          </button>
+          <button id="close-library" class="btn icon-only" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
+        </div>
       </div>
       <div id="library-search-wrap" class="library-search-wrap">
         <label class="search">
@@ -3650,6 +3656,7 @@
       lastRenderedSkillKey = '';
       lastLibraryFilename = null;
       skillsExpanded.clear();
+      folderExpansion.clear();
       bootstrapPromptTemplate = DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE;
       stopApprovalPoll(true);
       role = 'viewer';
@@ -3993,10 +4000,10 @@
       });
     }
 
-    function chooseFolder(entityId = null, path = '') {
+    function chooseFolder(entityId = null, path = '', { expand = true } = {}) {
       closeContextMenu();
       currentFolder = { entityId, path };
-      if (entityId) expandPath(entityId, path);
+      if (entityId && expand) expandPath(entityId, path);
       updateControls();
       for (const summary of $('list').querySelectorAll('.folder > summary')) {
         const active = summary.parentElement.dataset.entityId === entityId && summary.parentElement.dataset.path === path;
@@ -4191,6 +4198,17 @@
       }
     }
 
+    function setWikiBranchOpen(branch, open) {
+      if (!branch) return;
+      branch.dataset.open = String(open);
+      branch.querySelector(':scope > .wiki-parent-row > .wiki-chevron')?.setAttribute('aria-expanded', String(open));
+      const kids = branch.querySelector(':scope > .wiki-children');
+      if (kids) kids.hidden = !open;
+      if (!$('search').value.trim()) {
+        folderExpansion.set(branch.dataset.entityId + ':' + branch.dataset.path, open);
+      }
+    }
+
     function revealPage(page) {
       const query = $('search').value.trim().toLocaleLowerCase();
       if (!(page.title + ' ' + fullPagePath(page)).toLocaleLowerCase().includes(query)) $('search').value = '';
@@ -4333,7 +4351,7 @@
           details.dataset.entityId = child.entityId;
           details.dataset.path = child.path;
           const key = child.entityId + ':' + child.path;
-          details.open = query ? true : folderExpansion.get(key) ?? true;
+          details.open = query ? true : (folderExpansion.get(key) ?? false);
           const summary = document.createElement('summary');
           summary.dataset.focusKey = 'folder:' + key;
           summary.dataset.contextKind = 'folder';
@@ -4346,7 +4364,7 @@
           summary.dataset.dropPath = child.path;
           summary.title = folderLabel(child.entityId, child.path);
           if (currentFolder.entityId === child.entityId && currentFolder.path === child.path) summary.setAttribute('aria-current', 'location');
-          summary.addEventListener('click', () => chooseFolder(child.entityId, child.path));
+          summary.addEventListener('click', () => chooseFolder(child.entityId, child.path, { expand: false }));
           const label = document.createElement('span');
           label.className = 'folder-name';
           label.textContent = child.name;
@@ -4371,7 +4389,7 @@
             continue;
           }
           const key = childFolder.entityId + ':' + childFolder.path;
-          const isOpen = query ? true : folderExpansion.get(key) ?? true;
+          const isOpen = query ? true : (folderExpansion.get(key) ?? false);
           const branch = document.createElement('div');
           branch.className = 'wiki-branch';
           branch.dataset.entityId = childFolder.entityId;
@@ -4390,11 +4408,7 @@
           children.hidden = !isOpen;
           chevron.addEventListener('click', event => {
             event.stopPropagation();
-            const next = branch.dataset.open !== 'true';
-            branch.dataset.open = String(next);
-            chevron.setAttribute('aria-expanded', String(next));
-            children.hidden = !next;
-            if (!query) folderExpansion.set(key, next);
+            setWikiBranchOpen(branch, branch.dataset.open !== 'true');
           });
           row.append(chevron, pageButton(page, childFolder));
           appendNode(childFolder, children);
@@ -4585,7 +4599,7 @@
       updateCommentToolbar(page);
       $('history-banner').hidden = !historical;
       document.title = pageTitle(page) + ' · Visual Explainer';
-      history.replaceState(null, '', '#' + encodeURIComponent(page.filename));
+      if (explicit || location.hash) history.replaceState(null, '', '#' + encodeURIComponent(page.filename));
       updateControls();
       for (const button of $('list').querySelectorAll('.report')) {
         if (button.dataset.filename === page.filename) button.setAttribute('aria-current', 'page');
@@ -4783,6 +4797,11 @@
     $('nav-toggle').addEventListener('click', () => {
       const open = compact.matches ? mobileNavOpen : desktopNavOpen;
       setNavigation(!open, open);
+    });
+    $('collapse-all').addEventListener('click', () => {
+      if ($('search').value) $('search').value = '';
+      folderExpansion.clear();
+      renderList();
     });
     $('close-library').addEventListener('click', () => setNavigation(false, true));
     $('nav-backdrop').addEventListener('click', () => setNavigation(false, true));
@@ -4999,11 +5018,7 @@
           if (branch && branch.dataset.open !== 'true') {
             expandTimer = setTimeout(() => {
               if (dragging && dropTarget === target && branch.dataset.open !== 'true') {
-                branch.dataset.open = 'true';
-                branch.querySelector(':scope > .wiki-parent-row > .wiki-chevron')?.setAttribute('aria-expanded', 'true');
-                const kids = branch.querySelector(':scope > .wiki-children');
-                if (kids) kids.hidden = false;
-                folderExpansion.set(branch.dataset.entityId + ':' + branch.dataset.path, true);
+                setWikiBranchOpen(branch, true);
               }
             }, 650);
           }
@@ -5281,16 +5296,36 @@
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
           : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1)));
         rows[next]?.focus();
-      } else if (event.key === 'ArrowRight' && row.tagName === 'SUMMARY') {
-        event.preventDefault();
-        if (!row.parentElement.open) row.parentElement.open = true;
-        else rows[index + 1]?.focus();
+      } else if (event.key === 'ArrowRight') {
+        if (row.tagName === 'SUMMARY') {
+          event.preventDefault();
+          if (!row.parentElement.open) row.parentElement.open = true;
+          else rows[index + 1]?.focus();
+        } else if (row.classList.contains('wiki-parent-report')) {
+          const branch = row.closest('.wiki-branch');
+          if (branch) {
+            event.preventDefault();
+            if (branch.dataset.open !== 'true') setWikiBranchOpen(branch, true);
+            else rows[index + 1]?.focus();
+          }
+        }
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        if (row.tagName === 'SUMMARY' && row.parentElement.open) row.parentElement.open = false;
-        else {
-          const parent = (row.tagName === 'SUMMARY' ? row.parentElement.parentElement : row.parentElement).closest('.folder');
-          (parent?.querySelector('summary') || $('folder-root')).focus();
+        if (row.tagName === 'SUMMARY' && row.parentElement.open) {
+          row.parentElement.open = false;
+        } else if (row.classList.contains('wiki-parent-report') && row.closest('.wiki-branch')?.dataset.open === 'true') {
+          setWikiBranchOpen(row.closest('.wiki-branch'), false);
+        } else {
+          const start = row.tagName === 'SUMMARY'
+            ? row.parentElement.parentElement
+            : row.classList.contains('wiki-parent-report')
+              ? row.closest('.wiki-branch')?.parentElement
+              : row.parentElement;
+          const parentContainer = start?.closest('.wiki-children, .folder');
+          const parentRow = parentContainer?.classList.contains('wiki-children')
+            ? parentContainer.parentElement?.querySelector(':scope > .wiki-parent-row > .report')
+            : parentContainer?.querySelector(':scope > summary');
+          (parentRow || $('folder-root')).focus();
         }
       }
     });
@@ -5323,6 +5358,8 @@
       $('skills-open').classList.toggle('active', inSkills);
       $('accounts-open').hidden = !authenticated || role !== 'admin';
       $('logout').hidden = !authenticated || !editable;
+      $('collapse-all').hidden = inSkills;
+      $('collapse-all').disabled = !authenticated;
       $('folder-root').disabled = !authenticated;
       $('folder-root').setAttribute('aria-current', currentFolder.entityId ? 'false' : 'location');
       $('folder-location').textContent = folderLabel(currentFolder.entityId, currentFolder.path);

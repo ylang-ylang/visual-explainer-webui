@@ -126,7 +126,7 @@ try {
   await ownerPage.goto(base.href);
   await ownerPage.fill('#key', adminToken);
   await ownerPage.click('#login-submit');
-  await ownerPage.waitForSelector('.report[aria-current="page"]');
+  await ownerPage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
   await ownerPage.waitForSelector('#preview:not([hidden])');
 
   // 1a. Open Folder API -> ZERO POST /tokens, NO ve_ in DOM/clipboard, no hidden-textarea flicker

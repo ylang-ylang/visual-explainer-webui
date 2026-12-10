@@ -204,7 +204,7 @@ try {
   await page.goto(base.href);
   await page.fill('#key', adminToken);
   await page.click('#login-submit');
-  await page.waitForSelector('.report[aria-current="page"]');
+  await page.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
   await page.waitForSelector('#preview:not([hidden])');
   loggedIn = true;
   await page.waitForFunction(() => document.querySelector('#viewer-version')?.textContent.includes('v2'));
@@ -405,7 +405,7 @@ try {
   await assertBoxAligned('restoring layout');
 
   // Toolbar File API button opens File API targeting this exact file without .html suffix in title, and Copy has ZERO hidden-textarea flicker (c_58)!
-  assert.equal(await page.locator('.report[aria-current="page"] .report-title').innerText(), 'architecture');
+  assert.equal(await page.locator('.report[aria-current="page"] .report-title').textContent(), 'architecture');
   assert.ok(!(await page.locator('#page-meta').innerText()).includes('.html'));
   await page.click('#viewer-api');
   await page.waitForFunction(() => !document.querySelector('#copy-api').disabled);
@@ -675,10 +675,17 @@ try {
   await page.waitForSelector('#history-banner:not([hidden])');
   assert.ok((await page.locator('#history-label').textContent()).includes('v1'));
 
-  // Sidebar Red & Green number badges (c_60 + c_62): Red open count, Green agent-resolved unread count, zero .wiki-count/.report-badge clutter, and rollup to ancestor folder <summary>!
+  // Sidebar Red & Green number badges (c_60 + c_62): Red open count, Green agent-resolved unread count, zero .wiki-count/.report-badge clutter, and rollup to collapsed & expanded ancestor folder <summary>!
   const archRow = page.locator(`.report[data-filename="${filename}"]`);
-  const ownFolderSummary = page.locator(`details.folder[data-entity-id="${own.id}"][data-path=""] > summary`);
-  const raftFolderSummary = page.locator(`details.folder[data-entity-id="${own.id}"][data-path="raft"] > summary`);
+  const ownFolder = page.locator(`details.folder[data-entity-id="${own.id}"][data-path=""]`);
+  const ownFolderSummary = ownFolder.locator(':scope > summary');
+  const raftFolder = page.locator(`details.folder[data-entity-id="${own.id}"][data-path="raft"]`);
+  const raftFolderSummary = raftFolder.locator(':scope > summary');
+  assert.equal(await ownFolder.evaluate(el => el.open), false, 'Top folder must still be collapsed by default before manual expansion');
+  assert.equal(await ownFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8', 'Collapsed top folder summary must roll up Red open count');
+  // Expand own -> raft so child rows are visible for interactive badge checks.
+  await ownFolderSummary.click();
+  await raftFolderSummary.click();
   assert.equal(await page.locator('#list .wiki-count, #list .report-badge').count(), 0, 'Library sidebar must not show .wiki-count or .report-badge numbers');
   assert.equal(await archRow.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8', 'Page with open comments must show Red open count');
   assert.equal(await raftFolderSummary.locator('.tree-badge.is-open[data-state="open"]').textContent(), '8', 'Subfolder summary must roll up Red open count');
@@ -751,7 +758,7 @@ try {
   const viewerCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const viewerPage = await viewerCtx.newPage();
   await viewerPage.goto(new URL(`/?access=${viewerKey}`, base).href);
-  await viewerPage.waitForSelector('.report[aria-current="page"]');
+  await viewerPage.waitForSelector('.report[aria-current="page"]', { state: 'attached' });
   assert.equal(await viewerPage.locator('#pick-element').isVisible(), false);
   await viewerPage.click('#comments-toggle');
   await viewerPage.waitForSelector('#comments-panel:not([hidden])');
