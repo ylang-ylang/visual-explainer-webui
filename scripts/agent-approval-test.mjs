@@ -11,6 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
   AGENT_IDENTITY_HEADERS,
+  AGENT_PROMPT_MAX_BYTES,
+  buildServiceAgentPrompt,
   buildShortPrompt,
   createAgentApprovalStore,
   encodeHeaderValue,
@@ -69,6 +71,29 @@ test('shared 1024-word list & bootstrap-prompt.md byte-for-byte sync with index.
     templateLines.join('\n'),
     bootstrapTemplate.replace(/\n$/, ''),
     'DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE in index.html must stay byte-for-byte identical to builtin-skills/bootstrap-prompt.md',
+  );
+
+  // Verify buildLocalShortPrompt in index.html stays byte-for-byte in sync with buildShortPrompt
+  const localFnMatch = indexHtml.match(/function buildLocalShortPrompt\(context\) \{[\s\S]*?\n    \}/);
+  assert.ok(localFnMatch, 'buildLocalShortPrompt must exist in index.html');
+  const buildLocalShortPrompt = new Function(
+    'location', 'entityRoute', 'folderLabel', 'shellQuote',
+    `${localFnMatch[0]}\nreturn buildLocalShortPrompt;`,
+  )(
+    { origin: PUBLIC_URL },
+    id => `/api/entities/${encodeURIComponent(id)}`,
+    () => 'Docs Space',
+    value => "'" + String(value).replaceAll("'", "'\\''") + "'",
+  );
+  assert.equal(
+    buildLocalShortPrompt({ kind: 'folder', entityId: 'docs-space', path: '' }),
+    buildShortPrompt({ publicUrl: PUBLIC_URL, entityId: 'docs-space', entityName: 'Docs Space' }).prompt,
+    'buildLocalShortPrompt (root folder) must stay byte-for-byte identical to buildShortPrompt',
+  );
+  assert.equal(
+    buildLocalShortPrompt({ kind: 'file', entityId: 'docs-space', filePath: 'guides/arch.html' }),
+    buildShortPrompt({ publicUrl: PUBLIC_URL, entityId: 'docs-space', entityName: 'Docs Space', file: 'guides/arch.html' }).prompt,
+    'buildLocalShortPrompt (file) must stay byte-for-byte identical to buildShortPrompt',
   );
 });
 
@@ -703,12 +728,52 @@ test('strict validation, label sanitization, prompt builders, and file/folder in
     assert.ok(rootPrompt.prompt.includes(rootPrompt.requestUrl));
     assert.ok(!rootPrompt.prompt.includes('ve_'));
     assert.ok(rootPrompt.prompt.includes('user_code') && rootPrompt.prompt.includes('approval_url'));
+    assert.ok(rootPrompt.prompt.includes('0600'));
 
     const folderPrompt = buildShortPrompt({ publicUrl: PUBLIC_URL, entityId: entity.id, entityName: 'Docs Space', folder: 'guides/v2' });
     assert.ok(folderPrompt.prompt.includes('"folder":"guides/v2"'));
 
     const filePrompt = buildShortPrompt({ publicUrl: PUBLIC_URL, entityId: entity.id, entityName: 'Docs Space', file: 'guides/arch.html' });
     assert.ok(filePrompt.prompt.includes('"file":"guides/arch.html"'));
+
+    // buildServiceAgentPrompt: empty, populated, sorted, shared SSOT steps, and <= 64 KiB cap
+    const emptySvcPrompt = buildServiceAgentPrompt({ publicUrl: PUBLIC_URL, entities: [] });
+    assert.ok(emptySvcPrompt.prompt.includes(`${PUBLIC_URL}/api/entities/<folder-id>/agent/requests`));
+    assert.ok(emptySvcPrompt.prompt.includes('0600'));
+    assert.ok(emptySvcPrompt.prompt.includes('user_code') && emptySvcPrompt.prompt.includes('approval_url'));
+    assert.equal(emptySvcPrompt.prompt.includes('Available folders'), false);
+    assert.equal(/ve_[A-Za-z0-9_-]{8,}/.test(emptySvcPrompt.prompt), false);
+
+    const populatedSvcPrompt = buildServiceAgentPrompt({
+      publicUrl: PUBLIC_URL,
+      entities: [
+        { id: 'zebra', label: 'Zebra Docs' },
+        { id: 'arch', label: 'Architecture / Core' },
+        { id: 'arch', label: 'Duplicate Ignored' },
+        { id: '../bad', label: 'Invalid Ignored' },
+      ],
+    });
+    assert.equal(populatedSvcPrompt.folderCount, 2);
+    assert.ok(populatedSvcPrompt.prompt.includes('Available folders (<folder-id> — display path):'));
+    assert.ok(
+      populatedSvcPrompt.prompt.indexOf('- `arch` — Architecture / Core') <
+      populatedSvcPrompt.prompt.indexOf('- `zebra` — Zebra Docs'),
+      'Available folders must be sorted deterministically',
+    );
+    assert.ok(Buffer.byteLength(populatedSvcPrompt.prompt, 'utf8') <= AGENT_PROMPT_MAX_BYTES);
+
+    // Budget cap test: stays strictly within maxBytes and appends overflow summary
+    const manyEntities = Array.from({ length: 200 }, (_, i) => ({
+      id: `folder-${String(i).padStart(3, '0')}`,
+      label: `Workspace Folder Number ${i} — ${'X'.repeat(40)}`,
+    }));
+    const cappedSvcPrompt = buildServiceAgentPrompt({
+      publicUrl: PUBLIC_URL,
+      entities: manyEntities,
+      maxBytes: 1200,
+    });
+    assert.ok(Buffer.byteLength(cappedSvcPrompt.prompt, 'utf8') <= 1200);
+    assert.ok(cappedSvcPrompt.prompt.includes('more folders'));
 
     // renderApprovedInstructions for file and folder scopes (all 19 placeholders resolved)
     const fileInstr = renderApprovedInstructions({

@@ -85,12 +85,55 @@ const approvals = createAgentApprovalStore({
   }),
 });
 const approvalAdapterEnv = await resolveApprovalAdapterEnv();
+const promptSourceUpdatedMs = await (async () => {
+  const paths = [
+    new URL('./agent-approval.mjs', import.meta.url),
+    new URL('./builtin-skills/bootstrap-prompt.md', import.meta.url),
+  ];
+  let latest = 0;
+  for (const p of paths) {
+    try {
+      const info = await lstat(p);
+      if (Number.isFinite(info.mtimeMs) && info.mtimeMs > latest) latest = info.mtimeMs;
+    } catch {}
+  }
+  return latest || Date.now();
+})();
 approvalAdapter = createApprovalAdapter({
   hubUrl: approvalAdapterEnv.hubUrl,
   serviceId: approvalAdapterEnv.serviceId,
   secret: approvalAdapterEnv.secret,
   publicOrigin: publicUrl.origin,
   callbacks: {
+    getPrompt: async () => {
+      const entityEntries = catalog.entities().map(ent => ({
+        id: ent.id,
+        label: entityPathLabel(ent.id),
+        updatedAt: ent.updatedAt,
+      }));
+      let updatedMs = promptSourceUpdatedMs;
+      for (const ent of entityEntries) {
+        const ms = Date.parse(ent.updatedAt);
+        if (Number.isFinite(ms) && ms > updatedMs) updatedMs = ms;
+      }
+      try {
+        const catInfo = await lstat(join(outputDir, '.entities.json'));
+        if (Number.isFinite(catInfo.mtimeMs) && catInfo.mtimeMs > updatedMs) updatedMs = catInfo.mtimeMs;
+      } catch {}
+      try {
+        const bootVersions = skills.versions('webui/bootstrap-prompt.md');
+        const latestBootMs = bootVersions[0]?.date ? Date.parse(bootVersions[0].date) : NaN;
+        if (Number.isFinite(latestBootMs) && latestBootMs > updatedMs) updatedMs = latestBootMs;
+      } catch {}
+      const { prompt } = approvals.buildServiceAgentPrompt({
+        publicUrl,
+        entities: entityEntries,
+      });
+      return {
+        prompt,
+        updated_at: new Date(updatedMs).toISOString(),
+      };
+    },
     listPendingRequests: () => approvals.listPending({ catalog, entityLabel: eid => entityPathLabel(eid) }),
     approveRequest: ({ requestId, overrides, approvedBy }) => catalog.run(() => approvals.approveRequestById({
       requestId,

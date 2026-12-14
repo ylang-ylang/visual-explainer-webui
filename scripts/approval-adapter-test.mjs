@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createAgentApprovalStore, MAX_TTL_SECONDS } from '../remote-app/agent-approval.mjs';
 import {
   APPROVAL_ADAPTER_MAX_BODY_BYTES,
+  APPROVAL_ADAPTER_MAX_PROMPT_BYTES,
   createApprovalAdapter,
   decodeWebhookSecret,
   formatResourceLabel,
@@ -171,6 +172,15 @@ test('fail-closed 404 when unconfigured (missing URL or secret)', async () => {
       error: 'NOT_FOUND',
       message: 'Approval adapter is not configured',
     });
+
+    const promptRes = await fetch(`http://127.0.0.1:${port}/approval-adapter/v1/prompt`);
+    assert.equal(promptRes.status, 404);
+    assert.equal(promptRes.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await promptRes.json(), {
+      ok: false,
+      error: 'NOT_FOUND',
+      message: 'Approval adapter is not configured',
+    });
   } finally {
     await new Promise(r => server.close(r));
   }
@@ -260,6 +270,11 @@ test('inbound /approval-adapter/v1/*: auth, replay, size limit, idempotency, all
     publicOrigin: PUBLIC_URL,
     now: () => now,
     callbacks: {
+      getPrompt: () => {
+        const entities = catalog.entities().map(ent => ({ id: ent.id, label: ent.name }));
+        const { prompt } = approvals.buildServiceAgentPrompt({ publicUrl: PUBLIC_URL, entities });
+        return { prompt, updated_at: new Date(now).toISOString() };
+      },
       listPendingRequests: () => approvals.listPending({ catalog }),
       approveRequest: ({ requestId, overrides, approvedBy }) => approvals.approveRequestById({
         requestId,
@@ -341,6 +356,27 @@ test('inbound /approval-adapter/v1/*: auth, replay, size limit, idempotency, all
     assert.equal(tooBig.data.error, 'PAYLOAD_TOO_LARGE');
     assert.equal((await callAdapter('DELETE', '/approval-adapter/v1/requests')).status, 405);
     assert.equal((await callAdapter('GET', '/approval-adapter/v1/unknown')).status, 404);
+
+    // 7. GET /approval-adapter/v1/prompt: auth, replay, method guard, and valid 200 payload
+    assert.equal((await callAdapter('GET', '/approval-adapter/v1/prompt', { headers: { 'webhook-signature': 'v1,AAAA' } })).status, 401);
+    assert.equal((await callAdapter('GET', '/approval-adapter/v1/prompt', { ts: String(Math.floor(now / 1000) - 301) })).status, 401);
+    assert.equal((await callAdapter('GET', '/approval-adapter/v1/prompt', { ts: String(Math.floor(now / 1000) + 301) })).status, 401);
+    const badPromptMethod = await callAdapter('POST', '/approval-adapter/v1/prompt', { body: {} });
+    assert.equal(badPromptMethod.status, 405);
+    assert.equal(badPromptMethod.headers.get('allow'), 'GET');
+
+    const promptRes = await callAdapter('GET', '/approval-adapter/v1/prompt');
+    assert.equal(promptRes.status, 200);
+    assert.equal(promptRes.headers.get('cache-control'), 'no-store');
+    assert.equal(promptRes.data.ok, true);
+    assert.equal(typeof promptRes.data.prompt, 'string');
+    assert.ok(promptRes.data.prompt.length > 0);
+    assert.ok(Buffer.byteLength(promptRes.data.prompt, 'utf8') <= APPROVAL_ADAPTER_MAX_PROMPT_BYTES);
+    assert.ok(promptRes.data.prompt.includes(`${PUBLIC_URL}/api/entities/<folder-id>/agent/requests`));
+    assert.ok(promptRes.data.prompt.includes('- `arch` — Architecture'));
+    assert.ok(promptRes.data.prompt.includes('0600'));
+    assert.equal(promptRes.data.updated_at, new Date(now).toISOString());
+    assertNoSecretMaterial(promptRes.data, [legacySecret, whsec]);
 
     // Multi-signature header with one valid signature succeeds
     const validSig = signWebhookPayload(secretBytes, 'msg_multi', String(Math.floor(now / 1000)), Buffer.alloc(0));
@@ -502,6 +538,64 @@ test('inbound /approval-adapter/v1/*: auth, replay, size limit, idempotency, all
     await new Promise(r => mockHub.close(r));
   }
 }));
+
+test('GET /approval-adapter/v1/prompt enforces non-empty and <= 64 KiB guards', async () => {
+  const secretBytes = randomBytes(32);
+  const whsec = `whsec_${secretBytes.toString('base64')}`;
+  let mode = 'empty';
+  const adapter = createApprovalAdapter({
+    hubUrl: 'https://sealauth.example.com',
+    secret: whsec,
+    publicOrigin: PUBLIC_URL,
+    callbacks: {
+      getPrompt: () => {
+        if (mode === 'empty') return { prompt: '   ' };
+        if (mode === 'oversize') return { prompt: 'x'.repeat(APPROVAL_ADAPTER_MAX_PROMPT_BYTES + 1) };
+        if (mode === 'plain') return 'Plain prompt text';
+        return { prompt: 'Valid prompt', updated_at: '2026-12-14T08:30:00Z' };
+      },
+    },
+  });
+  const server = createHttpServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const handled = await adapter.handleRequest(req, res, url);
+    if (!handled) { res.writeHead(404); res.end('other'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const port = server.address().port;
+    const call = async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/approval-adapter/v1/prompt`, {
+        headers: signedHeaders(secretBytes, Buffer.alloc(0)),
+      });
+      return { status: res.status, data: await res.json() };
+    };
+
+    mode = 'empty';
+    assert.equal((await call()).status, 503);
+
+    mode = 'oversize';
+    assert.equal((await call()).status, 503);
+
+    mode = 'plain';
+    const plain = await call();
+    assert.equal(plain.status, 200);
+    assert.deepEqual(plain.data, { ok: true, prompt: 'Plain prompt text' });
+
+    mode = 'full';
+    const full = await call();
+    assert.equal(full.status, 200);
+    assert.deepEqual(full.data, {
+      ok: true,
+      prompt: 'Valid prompt',
+      updated_at: '2026-12-14T08:30:00.000Z',
+    });
+  } finally {
+    await adapter.shutdown();
+    await new Promise(r => server.close(r));
+  }
+});
 
 test('outbound retries (same event_id, fresh webhook-id), non-retryable 4xx, expiry sweep, and 60s sliding throttle', () => withTempDir(async dir => {
   let now = Date.UTC(2026, 6, 1, 12, 0, 0);
@@ -782,6 +876,34 @@ test('Docker HTTP E2E: SEALAUTH_* env wiring, inbound/outbound round-trip, PATCH
     });
     assert.equal(entRes.status, 201);
 
+    // Inbound GET /approval-adapter/v1/prompt: unauthenticated 401, POST 405, signed GET 200
+    const unauthPrompt = await fetch(`${baseUrl}/approval-adapter/v1/prompt`);
+    assert.equal(unauthPrompt.status, 401);
+    const badMethodPromptBody = Buffer.from('{}', 'utf8');
+    const badMethodPrompt = await fetch(`${baseUrl}/approval-adapter/v1/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signedHeaders(secretBytes, badMethodPromptBody) },
+      body: badMethodPromptBody,
+    });
+    assert.equal(badMethodPrompt.status, 405);
+    assert.equal(badMethodPrompt.headers.get('allow'), 'GET');
+
+    const livePromptRes = await fetch(`${baseUrl}/approval-adapter/v1/prompt`, {
+      headers: signedHeaders(secretBytes, Buffer.alloc(0)),
+    });
+    assert.equal(livePromptRes.status, 200);
+    const livePrompt = await livePromptRes.json();
+    assert.equal(livePrompt.ok, true);
+    assert.equal(typeof livePrompt.prompt, 'string');
+    assert.ok(livePrompt.prompt.length > 0);
+    assert.ok(Buffer.byteLength(livePrompt.prompt, 'utf8') <= APPROVAL_ADAPTER_MAX_PROMPT_BYTES);
+    assert.ok(livePrompt.prompt.includes(`${baseUrl}/api/entities/<folder-id>/agent/requests`));
+    assert.ok(livePrompt.prompt.includes('- `seal-demo` — Seal Demo'));
+    assert.ok(livePrompt.prompt.includes('0600'));
+    assert.equal(typeof livePrompt.updated_at, 'string');
+    assert.equal(new Date(livePrompt.updated_at).toISOString(), livePrompt.updated_at);
+    assertNoSecretMaterial(livePrompt, [adminToken, whsec]);
+
     // Agent creates request -> outbound request.created
     const reqRes = await fetch(`${baseUrl}/api/entities/seal-demo/agent/requests`, {
       method: 'POST',
@@ -844,6 +966,15 @@ test('Docker HTTP E2E: SEALAUTH_* env wiring, inbound/outbound round-trip, PATCH
     assert.equal(hubEvents[2].body.grant.grant_id, picked.key_id);
     assert.equal(hubEvents[2].body.grant.status, 'revoked');
     assertNoSecretMaterial(hubEvents, [adminToken, created.poll_token, picked.token]);
+
+    // After entity deletion, GET /approval-adapter/v1/prompt reflects updated folder list
+    const postDeletePromptRes = await fetch(`${baseUrl}/approval-adapter/v1/prompt`, {
+      headers: signedHeaders(secretBytes, Buffer.alloc(0)),
+    });
+    assert.equal(postDeletePromptRes.status, 200);
+    const postDeletePrompt = await postDeletePromptRes.json();
+    assert.equal(postDeletePrompt.ok, true);
+    assert.equal(postDeletePrompt.prompt.includes('seal-demo'), false, 'Deleted entity must no longer appear in prompt');
   } finally {
     await new Promise(r => mockHub.close(r));
     try { execFileSync('docker', ['rm', '--force', containerName], { stdio: 'ignore' }); } catch {}

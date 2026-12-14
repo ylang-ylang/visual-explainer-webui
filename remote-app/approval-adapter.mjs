@@ -5,6 +5,7 @@ import { MAX_TTL_SECONDS } from './agent-approval.mjs';
 
 export const APPROVAL_ADAPTER_DEFAULT_SERVICE_ID = 'visual-explainer';
 export const APPROVAL_ADAPTER_MAX_BODY_BYTES = 16384;
+export const APPROVAL_ADAPTER_MAX_PROMPT_BYTES = 65536;
 export const APPROVAL_WEBHOOK_TOLERANCE_SECONDS = 300;
 export const APPROVAL_EVENT_HTTP_TIMEOUT_MS = 10_000;
 export const APPROVAL_EVENT_MAX_ATTEMPTS = 3;
@@ -1000,6 +1001,46 @@ export function createApprovalAdapter({
         } else {
           writeAdapterError(res, 503, 'UNAVAILABLE', 'Unable to update grant');
         }
+      }
+      return true;
+    }
+
+    // 7. GET /approval-adapter/v1/prompt
+    if (segments.length === 1 && segments[0] === 'prompt') {
+      if (req.method !== 'GET') {
+        writeAdapterError(res, 405, 'METHOD_NOT_ALLOWED', 'Method not allowed', { Allow: 'GET' });
+        return true;
+      }
+      if (typeof callbacks.getPrompt !== 'function') {
+        writeAdapterError(res, 503, 'UNAVAILABLE', 'Agent prompt is not available');
+        return true;
+      }
+      try {
+        const result = await callbacks.getPrompt();
+        const prompt = typeof result === 'string' ? result : result?.prompt;
+        if (typeof prompt !== 'string' || !prompt.trim()) {
+          writeAdapterError(res, 503, 'UNAVAILABLE', 'Agent prompt is empty');
+          return true;
+        }
+        if (Buffer.byteLength(prompt, 'utf8') > APPROVAL_ADAPTER_MAX_PROMPT_BYTES) {
+          writeAdapterError(res, 503, 'UNAVAILABLE', 'Agent prompt exceeds maximum size');
+          return true;
+        }
+        const rawUpdatedAt = typeof result === 'object' && result !== null ? (result.updated_at ?? result.updatedAt) : undefined;
+        let updatedAt = '';
+        if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) {
+          const parsedMs = Date.parse(rawUpdatedAt);
+          if (Number.isFinite(parsedMs)) {
+            updatedAt = new Date(parsedMs).toISOString();
+          }
+        }
+        writeAdapterJson(res, 200, {
+          ok: true,
+          prompt,
+          ...(updatedAt ? { updated_at: updatedAt } : {}),
+        });
+      } catch {
+        writeAdapterError(res, 503, 'UNAVAILABLE', 'Unable to render agent prompt');
       }
       return true;
     }

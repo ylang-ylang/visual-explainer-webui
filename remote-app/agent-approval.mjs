@@ -19,6 +19,8 @@ export const DEFAULT_TTL_SECONDS = 3600;
 export const MAX_TTL_SECONDS = 604800;
 export const TTL_PRESETS = Object.freeze([900, 3600, 28800, 86400, 604800]);
 export const DEFAULT_SWEEP_INTERVAL_MS = 5000;
+export const AGENT_PROMPT_MAX_BYTES = 65536;
+const MAX_SERVICE_PROMPT_FOLDERS = 128;
 
 export const AGENT_IDENTITY_HEADERS = Object.freeze([
   'X-Agent-Identity-Kind',
@@ -238,6 +240,25 @@ export function setAgentIdentityHeaders(res, identity) {
   res.setHeader('Access-Control-Expose-Headers', merged.join(', '));
 }
 
+const AGENT_PROMPT_STEP_APPROVE = '2. Send me ONLY the 5-word user_code and approval_url to approve in Visual Explainer (never share poll_token or bearer token), then follow the returned instructions.';
+const AGENT_PROMPT_STEP_PERSIST = '3. For long-lived or sliding tokens, atomically persist the received bearer token to a private 0600 file in your own workspace (e.g. .secrets/, gitignored) so it survives restarts without re-requesting approval.';
+
+function formatShortPromptSteps({ targetLine, requestUrl, payload, optionsHint }) {
+  return [
+    targetLine,
+    `1. Run: curl -sS -X POST ${requestUrl} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(payload))}`,
+    `   ${optionsHint}`,
+    AGENT_PROMPT_STEP_APPROVE,
+    AGENT_PROMPT_STEP_PERSIST,
+  ];
+}
+
+function sanitizePromptFolderLabel(value, fallback) {
+  const cleaned = String(value ?? '').replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim();
+  const truncated = [...cleaned].slice(0, 120).join('').trim();
+  return truncated || fallback;
+}
+
 export function buildShortPrompt({ publicUrl, entityId, entityName, file, folder }) {
   validateEntityId(entityId);
   const cleanFile = file !== undefined && file !== null && file !== ''
@@ -262,14 +283,94 @@ export function buildShortPrompt({ publicUrl, entityId, entityName, file, folder
       ? `Connect to Visual Explainer folder "${displayName} / ${cleanFolder}" (no key in chat):`
       : `Connect to Visual Explainer folder "${displayName}" (no key in chat):`;
 
-  const prompt = [
+  const prompt = formatShortPromptSteps({
     targetLine,
-    `1. Run: curl -sS -X POST ${requestUrl} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(payload))}`,
-    '   Set a clear "label" (who you are + task). Optional: "ttl_seconds" (1..604800, e.g. 900/3600/28800/86400/604800, default 3600), "sliding" (true/false, default false).',
-    '2. Send me ONLY the 5-word user_code and approval_url to approve in Visual Explainer (never share poll_token or bearer token), then follow the returned instructions.',
-  ].join('\n');
+    requestUrl,
+    payload,
+    optionsHint: 'Set a clear "label" (who you are + task). Optional: "ttl_seconds" (1..604800, e.g. 900/3600/28800/86400/604800, default 3600), "sliding" (true/false, default false).',
+  }).join('\n');
 
   return { prompt, requestUrl };
+}
+
+export function buildServiceAgentPrompt({ publicUrl, entities = [], maxBytes = AGENT_PROMPT_MAX_BYTES } = {}) {
+  const origin = normalizeOrigin(publicUrl);
+  const requestUrlTemplate = `${origin}/api/entities/<folder-id>/agent/requests`;
+  const payload = { label: '<agent-name>: <brief-task>' };
+
+  const normalizedEntities = [];
+  const seenIds = new Set();
+  if (Array.isArray(entities)) {
+    for (const raw of entities) {
+      const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
+      if (!id || seenIds.has(id)) continue;
+      try { validateEntityId(id); } catch { continue; }
+      seenIds.add(id);
+      const label = sanitizePromptFolderLabel(raw?.label || raw?.name, id);
+      normalizedEntities.push({ id, label });
+    }
+  }
+  normalizedEntities.sort((a, b) => (
+    a.label < b.label ? -1 : a.label > b.label ? 1 : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  ));
+
+  const folderHint = normalizedEntities.length > 0
+    ? 'Replace <folder-id> with one of the folder IDs below (or ask me which folder).'
+    : 'Ask me for the target <folder-id> in Visual Explainer.';
+  const optionsHint = `${folderHint} Set a clear "label" (who you are + task). Optional: "ttl_seconds" (1..604800, e.g. 900/3600/28800/86400/604800, default 3600), "sliding" (true/false, default false), "file" ("rel/path.html") or "folder" ("rel/subpath").`;
+
+  const lines = formatShortPromptSteps({
+    targetLine: `Connect to Visual Explainer at ${origin} (no key in chat):`,
+    requestUrl: requestUrlTemplate,
+    payload,
+    optionsHint,
+  });
+
+  if (normalizedEntities.length > 0) {
+    const headerLines = ['', 'Available folders (<folder-id> — display path):'];
+    const baseText = [...lines, ...headerLines].join('\n');
+    const budget = Math.max(0, Number.isInteger(maxBytes) ? maxBytes : AGENT_PROMPT_MAX_BYTES);
+    let currentBytes = Buffer.byteLength(baseText, 'utf8');
+    const folderLines = [];
+    const maxCount = Math.min(normalizedEntities.length, MAX_SERVICE_PROMPT_FOLDERS);
+    let omitted = 0;
+
+    for (let i = 0; i < normalizedEntities.length; i++) {
+      if (folderLines.length >= maxCount) {
+        omitted = normalizedEntities.length - i;
+        break;
+      }
+      const entry = normalizedEntities[i];
+      const line = `- \`${entry.id}\` — ${entry.label}`;
+      const lineBytes = Buffer.byteLength(`\n${line}`, 'utf8');
+      const remainingAfter = normalizedEntities.length - (i + 1);
+      const overflowReserve = remainingAfter > 0
+        ? Buffer.byteLength(`\n... and ${remainingAfter} more folders (check Visual Explainer WebUI for the full list).`, 'utf8')
+        : 0;
+      if (currentBytes + lineBytes + overflowReserve > budget) {
+        omitted = normalizedEntities.length - i;
+        break;
+      }
+      folderLines.push(line);
+      currentBytes += lineBytes;
+    }
+
+    if (folderLines.length > 0) {
+      lines.push(...headerLines, ...folderLines);
+      if (omitted > 0) {
+        const overflowLine = `... and ${omitted} more folders (check Visual Explainer WebUI for the full list).`;
+        if (Buffer.byteLength([...lines, overflowLine].join('\n'), 'utf8') <= budget) {
+          lines.push(overflowLine);
+        }
+      }
+    }
+  }
+
+  return {
+    prompt: lines.join('\n'),
+    requestUrlTemplate,
+    folderCount: normalizedEntities.length,
+  };
 }
 
 export function renderApprovedInstructions({
@@ -640,6 +741,7 @@ export function createAgentApprovalStore(options = {}) {
 
   return {
     buildShortPrompt,
+    buildServiceAgentPrompt,
     renderApprovedInstructions,
 
     createRequest({ entityId, entityExists, body, publicUrl }) {

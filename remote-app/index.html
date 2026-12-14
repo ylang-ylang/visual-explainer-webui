@@ -6582,6 +6582,7 @@
         `1. Run: curl -sS -X POST ${requestUrl} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(payload))}`,
         '   Set a clear "label" (who you are + task). Optional: "ttl_seconds" (1..604800, e.g. 900/3600/28800/86400/604800, default 3600), "sliding" (true/false, default false).',
         '2. Send me ONLY the 5-word user_code and approval_url to approve in Visual Explainer (never share poll_token or bearer token), then follow the returned instructions.',
+        '3. For long-lived or sliding tokens, atomically persist the received bearer token to a private 0600 file in your own workspace (e.g. .secrets/, gitignored) so it survives restarts without re-requesting approval.',
       ].join('\n');
     }
     function setApiPromptText(text) {
