@@ -5,6 +5,7 @@
 - Page & child-page templates catalog: {{ORIGINAL_BASE}}/templates (default: {{ORIGINAL_BASE}}/templates/default.md)
 - Incremental skill diff (when `skillsRev` advances): {{ORIGINAL_BASE}}/changes?since=<oldRev>
 - Zero-idle-token comment watcher script: {{ORIGINAL_BASE}}/watch.sh
+- Active key identity (`GET` metadata / `PATCH` `{"label":"<agent-name>: <brief-task>"}` rename; responses also echo `X-Agent-*` headers): {{BASE_URL}}/agent/me
 
 ## 1. Read the official skill before writing HTML
 
@@ -15,6 +16,8 @@ VE_KEY={{VE_KEY_QUOTED}}
 
 curl --fail-with-body {{BUNDLE_URL_QUOTED}} -H "Authorization: Bearer $VE_KEY"
 ```
+
+**Secret handling & private persistence:** NEVER echo, print, commit, or paste `VE_KEY` or `poll_token` into chat messages, logs, or git. For long-lived or sliding-TTL tokens, you may atomically persist `VE_KEY` to your own private `0600` file (e.g. `.secrets/`, gitignored) so it survives restarts instead of re-requesting approval.
 
 Individual docs (`{{ORIGINAL_BASE}}/SKILL.md`, `{{ORIGINAL_BASE}}/references/style-guide.md`, `{{ORIGINAL_BASE}}/references/<name>.md`) also remain available separately, and `?refs=...` can include extra references like `motion` in one call.
 **Page & child-page templates:** The `/bundle` index JSON (and `GET {{ORIGINAL_BASE}}/templates`) lists available multi-page templates (`id`, `default`, `whenToUse`, `url`). Before structuring a diagram, proposal, or multi-page Wiki, fetch the matching template (default: `GET {{ORIGINAL_BASE}}/templates/default.md`, or another template from the catalog if the user asks for it or `whenToUse` fits better) with `Authorization: Bearer $VE_KEY`. Follow the template for multi-page architecture, entity-vs-proposal separation, anti-repetition density, and component diffs, and upstream `SKILL.md` / `references/*` for single-page visual rendering & checksheet QA.

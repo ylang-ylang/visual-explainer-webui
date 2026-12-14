@@ -15,7 +15,15 @@ import {
 import { parse } from 'node-html-parser';
 import { ApiError, canonicalFilename, createCatalog, entityId as validateEntityId, logicalPath, pageFilename, sourceFilename, sourcePairs } from './catalog.mjs';
 import { createAccounts, createShares } from './accounts.mjs';
-import { createAgentApprovalStore, MAX_REQUEST_BODY_BYTES } from './agent-approval.mjs';
+import {
+  buildActiveKeyIdentity,
+  createAgentApprovalStore,
+  MAX_REQUEST_BODY_BYTES,
+  MAX_TTL_SECONDS,
+  sanitizeLabel,
+  setAgentIdentityHeaders,
+} from './agent-approval.mjs';
+import { createApprovalAdapter, resolveApprovalAdapterEnv } from './approval-adapter.mjs';
 import { extractPageAnchors, resolveCommentWhere } from './anchors.mjs';
 import { createComments, createCommentsStore, formatCommentsSummary, normalizeAuthor, normalizeWhere } from './comments.mjs';
 import { createEventHub } from './events.mjs';
@@ -50,10 +58,97 @@ const sessionLifetime = 7 * 24 * 60 * 60;
 const catalog = await createCatalog(outputDir);
 const events = createEventHub({ initialEventId: Date.now() * 1000 });
 const skillEvents = createEventHub({ initialEventId: Date.now() * 1000 });
+let approvalAdapter = null;
 const tokens = await createTokens(outputDir, catalog, {
   onExpiryUpdated: (tokenId, expiresAt) => events.updateTokenExpiry(tokenId, expiresAt),
+  onSlidingGrantUpdated: tokenMeta => approvalAdapter?.emitGrantUpdated(tokenMeta),
+  onGrantExpired: tokenMeta => approvalAdapter?.emitGrantRevoked(tokenMeta, {
+    status: 'expired',
+    revokedBy: 'system',
+    reason: 'Grant expired',
+  }),
 });
-const approvals = createAgentApprovalStore();
+const approvals = createAgentApprovalStore({
+  onRequestCreated: reqMeta => approvalAdapter?.emitRequestCreated(reqMeta),
+  onRequestUpdated: reqMeta => approvalAdapter?.emitRequestUpdated(reqMeta),
+  onRequestCancelled: reqMeta => approvalAdapter?.emitRequestResolved({
+    requestId: reqMeta.request_id,
+    status: 'cancelled',
+    resolvedBy: 'requester',
+    reason: 'Cancelled by requester',
+  }),
+  onRequestExpired: reqMeta => approvalAdapter?.emitRequestResolved({
+    requestId: reqMeta.request_id,
+    status: 'expired',
+    resolvedBy: 'system',
+    reason: 'Request expired',
+  }),
+});
+const approvalAdapterEnv = await resolveApprovalAdapterEnv();
+approvalAdapter = createApprovalAdapter({
+  hubUrl: approvalAdapterEnv.hubUrl,
+  serviceId: approvalAdapterEnv.serviceId,
+  secret: approvalAdapterEnv.secret,
+  publicOrigin: publicUrl.origin,
+  callbacks: {
+    listPendingRequests: () => approvals.listPending({ catalog, entityLabel: eid => entityPathLabel(eid) }),
+    approveRequest: ({ requestId, overrides, approvedBy }) => catalog.run(() => approvals.approveRequestById({
+      requestId,
+      overrides,
+      resolveEntity: eid => {
+        try {
+          const ent = catalog.entity(eid);
+          return { ...ent, label: entityPathLabel(ent.id) };
+        } catch {
+          return null;
+        }
+      },
+      approvedBy,
+      createToken: (eid, name, expiresIn, opts) => tokens.create(eid, name, expiresIn, opts),
+      getTemplate: () => skills.getEffectiveDoc('webui/bootstrap-prompt.md'),
+      resolveFilename: (eid, relPath) => catalog.find(eid, relPath),
+      publicUrl,
+    })),
+    denyRequest: ({ requestId }) => approvals.denyRequestById({ requestId }),
+    listActiveGrants: () => {
+      const activity = events.tokenActivitySummary();
+      return tokens.listActive().map(entry => ({
+        token: entry,
+        activeConnections: Object.hasOwn(activity, entry.id) ? (activity[entry.id].listeningCount ?? 0) : 0,
+      }));
+    },
+    revokeGrant: ({ grantId }) => catalog.run(async () => {
+      const removed = await tokens.revokeById(grantId);
+      if (!removed) return false;
+      events.disconnectByToken(grantId, 'Token revoked');
+      approvals.wipePickupForToken(grantId);
+      return true;
+    }),
+    updateGrant: ({ grantId, ttlSeconds, sliding }) => catalog.run(async () => {
+      const result = await tokens.setExpiryById(
+        grantId,
+        ttlSeconds,
+        {
+          ...(sliding !== undefined ? { sliding } : {}),
+          maxTtlSeconds: MAX_TTL_SECONDS,
+          allowNull: false,
+        },
+      );
+      events.updateTokenExpiry(grantId, result.token.expiresAt ?? null);
+      approvals.syncPickupForToken(grantId, result.token, () => skills.getEffectiveDoc('webui/bootstrap-prompt.md'));
+      return result.token;
+    }),
+  },
+});
+function applyActiveAgentIdentityHeaders(res, auth) {
+  if (!auth || auth.role !== 'agent') return;
+  setAgentIdentityHeaders(res, buildActiveKeyIdentity({
+    publicUrl,
+    entityId: auth.entityId,
+    tokenId: auth.tokenId,
+    label: auth.name || '',
+  }));
+}
 const comments = await createComments(outputDir);
 const skillComments = await createCommentsStore(outputDir, {
   storeFile: '.skills-comments.json',
@@ -1988,6 +2083,10 @@ const http = createServer(async (req, res) => {
     rawPath.split('/').slice(1).forEach(decodeSegment);
     const url = new URL(req.url, publicUrl);
     if (url.pathname === '/health' && req.method === 'GET') return send(res, 200, 'ok');
+    if (url.pathname === '/approval-adapter' || url.pathname.startsWith('/approval-adapter/')) {
+      await approvalAdapter.handleRequest(req, res, url);
+      return;
+    }
     if (req.headers.host !== publicUrl.host) {
       if (url.pathname.startsWith('/api/') || url.pathname === '/mcp') throw new ApiError(403, 'Unexpected Host');
       return send(res, 403, 'Unexpected Host');
@@ -2149,6 +2248,7 @@ const http = createServer(async (req, res) => {
         try { catalog.entity(targetEntityId); entityExists = true; } catch {}
         try {
           const created = approvals.createRequest({ entityId: targetEntityId, entityExists, body, publicUrl });
+          setAgentIdentityHeaders(res, created.agent_identity);
           return json(res, 201, created);
         } catch (error) {
           if (error instanceof ApiError && error.status === 429 && error.retryAfter) {
@@ -2157,26 +2257,129 @@ const http = createServer(async (req, res) => {
           throw error;
         }
       }
-      if (apiParts.length === 5 && apiParts[0] === 'entities' && apiParts[2] === 'agent' && apiParts[3] === 'requests' && req.method === 'GET') {
+      if (apiParts.length === 5 && apiParts[0] === 'entities' && apiParts[2] === 'agent' && apiParts[3] === 'requests') {
+        if (!['GET', 'PATCH', 'DELETE'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, PATCH, DELETE');
+          throw new ApiError(405, 'Approval request endpoint requires GET, PATCH, or DELETE');
+        }
         const match = (req.headers.authorization ?? '').match(/^Bearer (.+)$/);
         if (!match) {
           res.setHeader('WWW-Authenticate', 'Bearer');
           throw new ApiError(401, 'Invalid or missing poll token');
         }
+        const hasToken = tokenId => tokens.resolveById(tokenId).status === 'ok';
         try {
-          const polled = approvals.pollRequest({
-            entityId: apiParts[1],
-            requestId: apiParts[4],
-            pollToken: match[1],
-            hasToken: tokenId => tokens.resolveById(tokenId).status === 'ok',
-          });
-          return json(res, polled.httpStatus, polled.body);
+          let outcome;
+          if (req.method === 'GET') {
+            outcome = approvals.pollRequest({
+              entityId: apiParts[1],
+              requestId: apiParts[4],
+              pollToken: match[1],
+              hasToken,
+              publicUrl,
+            });
+          } else if (req.method === 'PATCH') {
+            const body = await readJson(req, MAX_REQUEST_BODY_BYTES);
+            outcome = approvals.updateRequest({
+              entityId: apiParts[1],
+              requestId: apiParts[4],
+              pollToken: match[1],
+              body,
+              hasToken,
+              publicUrl,
+            });
+          } else {
+            outcome = approvals.cancelRequest({
+              entityId: apiParts[1],
+              requestId: apiParts[4],
+              pollToken: match[1],
+              hasToken,
+              publicUrl,
+            });
+          }
+          setAgentIdentityHeaders(res, outcome.body.agent_identity);
+          return json(res, outcome.httpStatus, outcome.body);
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) {
             res.setHeader('WWW-Authenticate', 'Bearer');
           }
           throw error;
         }
+      }
+      if (apiParts.length === 4 && apiParts[0] === 'entities' && apiParts[2] === 'agent' && apiParts[3] === 'me') {
+        if (!['GET', 'PATCH'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, PATCH');
+          throw new ApiError(405, 'Agent identity endpoint requires GET or PATCH');
+        }
+        const match = (req.headers.authorization ?? '').match(/^Bearer (.+)$/);
+        if (!match) {
+          res.setHeader('WWW-Authenticate', 'Bearer');
+          throw new ApiError(401, 'Authentication required');
+        }
+        const inspected = tokens.inspect(match[1]);
+        if (!inspected) {
+          res.setHeader('WWW-Authenticate', 'Bearer');
+          throw new ApiError(401, 'Authentication required');
+        }
+        if (inspected.entityId !== apiParts[1]) {
+          throw new ApiError(403, 'Entity-scoped access only');
+        }
+        if (req.method === 'GET') {
+          const entityName = entityPathLabel(inspected.entityId);
+          const agentIdentity = buildActiveKeyIdentity({
+            publicUrl,
+            entityId: inspected.entityId,
+            tokenId: inspected.tokenId,
+            label: inspected.name,
+          });
+          setAgentIdentityHeaders(res, agentIdentity);
+          return json(res, 200, {
+            key_id: inspected.tokenId,
+            token_id: inspected.tokenId,
+            entity_id: inspected.entityId,
+            entity_name: entityName,
+            label: inspected.name,
+            expires_at: inspected.expiresAt,
+            ttl_seconds: inspected.ttlSeconds,
+            sliding: inspected.sliding,
+            agent_identity: agentIdentity,
+          });
+        }
+        const body = await readJson(req, MAX_REQUEST_BODY_BYTES);
+        fields(body, ['label'], ['label']);
+        const cleanLabel = sanitizeLabel(body.label, { required: true });
+        return await catalog.run(async () => {
+          const current = tokens.inspect(match[1]);
+          if (!current) {
+            res.setHeader('WWW-Authenticate', 'Bearer');
+            throw new ApiError(401, 'Authentication required');
+          }
+          if (current.entityId !== apiParts[1]) {
+            throw new ApiError(403, 'Entity-scoped access only');
+          }
+          const updated = await tokens.setLabelById(current.tokenId, cleanLabel, { entityId: current.entityId });
+          approvals.syncPickupForToken(current.tokenId, updated.token, () => skills.getEffectiveDoc('webui/bootstrap-prompt.md'));
+          approvalAdapter.emitGrantUpdated(updated.token);
+          const entityName = entityPathLabel(updated.token.entityId);
+          const agentIdentity = buildActiveKeyIdentity({
+            publicUrl,
+            entityId: updated.token.entityId,
+            tokenId: updated.token.id,
+            label: updated.token.name,
+          });
+          setAgentIdentityHeaders(res, agentIdentity);
+          return json(res, 200, {
+            key_id: updated.token.id,
+            token_id: updated.token.id,
+            entity_id: updated.token.entityId,
+            entity_name: entityName,
+            label: updated.token.name,
+            expires_at: updated.token.expiresAt ?? null,
+            ttl_seconds: updated.token.ttlSeconds ?? null,
+            sliding: updated.token.sliding,
+            agent_identity: agentIdentity,
+          });
+        });
       }
       if (apiParts.length === 2 && apiParts[0] === 'skills' && apiParts[1] === 'events' && req.method === 'GET') {
         if (req.headers.origin && req.headers.origin !== publicUrl.origin) throw new ApiError(403, 'Unexpected Origin');
@@ -2208,6 +2411,7 @@ const http = createServer(async (req, res) => {
         if (req.headers.origin && req.headers.origin !== publicUrl.origin) throw new ApiError(403, 'Unexpected Origin');
         const id = apiParts[1];
         const auth = identity(req);
+        applyActiveAgentIdentityHeaders(res, auth);
         const allowed = (auth.role === 'agent' && id === auth.entityId) || auth.role === 'admin' || auth.role === 'user';
         if (!allowed) throw new ApiError(403, 'Entity-scoped access only');
         catalog.entity(id);
@@ -2264,6 +2468,7 @@ const http = createServer(async (req, res) => {
       const runApi = async () => {
         const auth = identity(req);
         apiAuth = auth;
+        applyActiveAgentIdentityHeaders(res, auth);
         const parts = apiParts;
         const isWorkspaceMember = auth.role === 'admin' || auth.role === 'user';
         const originalRead = originalReadonly(parts, req.method);
@@ -2820,11 +3025,25 @@ const http = createServer(async (req, res) => {
               resolveFilename: (eid, relPath) => catalog.find(eid, relPath),
               publicUrl,
             });
+            approvalAdapter.emitRequestResolved({
+              requestId: parts[4],
+              status: 'approved',
+              resolvedBy: auth.name || 'web-admin',
+              reason: 'Approved on service UI',
+              grant: { ...result.token, entityId: id },
+            });
             return json(res, 200, result);
           }
           if (parts.length === 6 && parts[3] === 'requests' && parts[5] === 'deny' && req.method === 'POST') {
             catalog.entity(id);
-            return json(res, 200, approvals.denyRequest({ entityId: id, requestId: parts[4] }));
+            const denied = approvals.denyRequest({ entityId: id, requestId: parts[4] });
+            approvalAdapter.emitRequestResolved({
+              requestId: parts[4],
+              status: 'denied',
+              resolvedBy: auth.name || 'web-admin',
+              reason: 'Denied on service UI',
+            });
+            return json(res, 200, denied);
           }
         }
         if (auth.role === 'agent') {
@@ -2897,8 +3116,23 @@ const http = createServer(async (req, res) => {
           const pages = await listPages();
           if (pages.some(page => catalog.inScope(id, page.entityId)) || catalog.scopeFolders(id).length) throw new ApiError(409, 'Entity is not empty');
           // Revoke first: a partial failure can never leave live keys to a removed Entity.
-          await tokens.revokeEntity(id);
-          approvals.revokeEntity(id);
+          const removedActiveTokens = await tokens.revokeEntity(id);
+          const cancelledPending = approvals.revokeEntity(id);
+          for (const tokMeta of removedActiveTokens) {
+            approvalAdapter.emitGrantRevoked(tokMeta, {
+              status: 'revoked',
+              revokedBy: auth.name || 'web-admin',
+              reason: 'Folder deleted',
+            });
+          }
+          for (const reqMeta of cancelledPending) {
+            approvalAdapter.emitRequestResolved({
+              requestId: reqMeta.request_id,
+              status: 'cancelled',
+              resolvedBy: 'system',
+              reason: 'Folder deleted',
+            });
+          }
           await catalog.remove(id, pages);
           events.disconnectByEntity(id, 'Folder deleted');
           await history.snapshot(`Delete entity ${id}`);
@@ -2957,12 +3191,20 @@ const http = createServer(async (req, res) => {
             const result = await tokens.setExpiry(id, parts[3], body.expiresIn, Object.hasOwn(body, 'sliding') ? { sliding: body.sliding } : {});
             events.updateTokenExpiry(parts[3], result.token.expiresAt ?? null);
             approvals.syncPickupForToken(parts[3], result.token, () => skills.getEffectiveDoc('webui/bootstrap-prompt.md'));
+            approvalAdapter.emitGrantUpdated({ ...result.token, entityId: id });
             return json(res, 200, result);
           }
           if (parts.length === 4 && req.method === 'DELETE') {
-            await tokens.revoke(id, parts[3]);
+            const removed = await tokens.revoke(id, parts[3]);
             events.disconnectByToken(parts[3], 'Token revoked');
             approvals.wipePickupForToken(parts[3]);
+            if (removed?.active) {
+              approvalAdapter.emitGrantRevoked(removed, {
+                status: 'revoked',
+                revokedBy: auth.name || 'web-admin',
+                reason: 'Revoked on service UI',
+              });
+            }
             return send(res, 204, '');
           }
         }
@@ -3458,8 +3700,10 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, async () => {
   stopping = true;
   events.closeAll();
   skillEvents.closeAll();
+  tokens.close();
   approvals.close();
   http.close();
+  await approvalAdapter.shutdown().catch(() => {});
   await history.flushPush?.(5000).catch(() => {});
   await closeThumbBrowser();
   await upstream.close();

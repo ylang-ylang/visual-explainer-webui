@@ -10,18 +10,22 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
+  AGENT_IDENTITY_HEADERS,
   buildShortPrompt,
   createAgentApprovalStore,
+  encodeHeaderValue,
   MAX_LABEL_CHARS,
   MAX_PENDING_GLOBAL,
   MAX_PENDING_PER_ENTITY,
   MAX_PENDING_PHANTOM,
+  MAX_TTL_SECONDS,
   PICKUP_TTL_MS,
   POLL_INTERVAL_SECONDS,
   renderApprovedInstructions,
   REQUEST_TTL_MS,
   TTL_PRESETS,
-  USER_CODE_ALPHABET,
+  USER_CODE_WORD_COUNT,
+  USER_CODE_WORDS,
 } from '../remote-app/agent-approval.mjs';
 import { ApiError, createCatalog } from '../remote-app/catalog.mjs';
 import { createTokens } from '../remote-app/tokens.mjs';
@@ -30,6 +34,16 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const bootstrapTemplate = await readFile(join(repoRoot, 'remote-app/builtin-skills/bootstrap-prompt.md'), 'utf8');
 const PUBLIC_URL = 'https://ve.example.com';
+const WORD_SET = new Set(USER_CODE_WORDS);
+
+function assertValidFiveWordCode(code) {
+  assert.equal(typeof code, 'string');
+  const words = code.split('-');
+  assert.equal(words.length, USER_CODE_WORD_COUNT, `Expected ${USER_CODE_WORD_COUNT} words in user_code, got "${code}"`);
+  for (const word of words) {
+    assert.ok(WORD_SET.has(word), `Word "${word}" in "${code}" must belong to USER_CODE_WORDS`);
+  }
+}
 
 async function withTempDir(fn) {
   const dir = await mkdtemp(join(tmpdir(), 've-agent-approval-test-'));
@@ -40,7 +54,25 @@ async function withTempDir(fn) {
   }
 }
 
-test('full 4-step device approval lifecycle: 201 -> 202 pending -> approve -> 200 one-time pickup -> 410 gone', () => withTempDir(async dir => {
+test('shared 1024-word list & bootstrap-prompt.md byte-for-byte sync with index.html', async () => {
+  assert.equal(USER_CODE_WORDS.length, 1024);
+  assert.equal(WORD_SET.size, 1024);
+  for (const w of USER_CODE_WORDS) {
+    assert.match(w, /^[a-z]{4,6}$/);
+  }
+  const indexHtml = await readFile(join(repoRoot, 'remote-app/index.html'), 'utf8');
+  const m = indexHtml.match(/const DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE = (\[[\s\S]*?\])\.join\('\\n'\);/);
+  assert.ok(m, 'DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE must exist in index.html');
+  // Parse array literal safely without eval by evaluating via Function on literal lines.
+  const templateLines = new Function(`return ${m[1]};`)();
+  assert.equal(
+    templateLines.join('\n'),
+    bootstrapTemplate.replace(/\n$/, ''),
+    'DEFAULT_BOOTSTRAP_PROMPT_TEMPLATE in index.html must stay byte-for-byte identical to builtin-skills/bootstrap-prompt.md',
+  );
+});
+
+test('full 4-step device approval lifecycle: 201 -> 200 pending -> approve -> 200 one-time pickup -> 410 gone', () => withTempDir(async dir => {
   let now = Date.UTC(2026, 5, 1, 12, 0, 0);
   const catalog = await createCatalog(dir);
   const entity = await catalog.create('arch-space', 'Architecture Space');
@@ -56,16 +88,27 @@ test('full 4-step device approval lifecycle: 201 -> 202 pending -> approve -> 20
     });
 
     assert.match(created.request_id, /^[0-9a-f]{32}$/);
-    assert.match(created.user_code, new RegExp(`^[${USER_CODE_ALPHABET}]{4}-[${USER_CODE_ALPHABET}]{4}$`));
+    assertValidFiveWordCode(created.user_code);
+    assert.equal(created.label, 'Claude Code: render overview');
+    assert.equal(created.requested_ttl_seconds, 3600);
+    assert.equal(created.requested_sliding, true);
     assert.equal(created.approval_url, `${PUBLIC_URL}/?agent=arch-space&req=${created.request_id}`);
     assert.equal(created.poll_url, `${PUBLIC_URL}/api/entities/arch-space/agent/requests/${created.request_id}`);
     assert.match(created.poll_token, /^ve_poll_[A-Za-z0-9_-]{43}$/);
     assert.equal(created.expires_at, new Date(now + REQUEST_TTL_MS).toISOString());
     assert.equal(created.poll_interval_seconds, POLL_INTERVAL_SECONDS);
+    assert.equal(created.agent_identity.kind, 'pending_request');
+    assert.equal(created.agent_identity.id, created.request_id);
+    assert.equal(created.agent_identity.scope, entity.id);
+    assert.equal(created.agent_identity.label, 'Claude Code: render overview');
+    assert.equal(created.agent_identity.edit_url, created.poll_url);
     assert.ok(created.instructions.includes(created.user_code));
     assert.ok(created.instructions.includes(created.approval_url));
     assert.ok(created.instructions.includes(created.poll_url));
     assert.ok(created.instructions.includes(created.poll_token));
+    assert.ok(created.instructions.includes('PATCH'));
+    assert.ok(created.instructions.includes('DELETE'));
+    assert.ok(created.instructions.includes('0600'));
 
     // Pending poll with wrong token / wrong entity -> 401
     assert.throws(
@@ -81,20 +124,23 @@ test('full 4-step device approval lifecycle: 201 -> 202 pending -> approve -> 20
       err => err instanceof ApiError && err.status === 401,
     );
 
-    // Pending poll with valid poll_token -> 202
+    // Pending poll with valid poll_token -> 200 OK (aligned with SealAuth/Neko)
     const pendingPoll = store.pollRequest({
       entityId: entity.id,
       requestId: created.request_id,
       pollToken: created.poll_token,
     });
-    assert.equal(pendingPoll.httpStatus, 202);
-    assert.deepEqual(pendingPoll.body, {
-      status: 'pending',
-      request_id: created.request_id,
-      user_code: created.user_code,
-      expires_at: created.expires_at,
-      poll_interval_seconds: POLL_INTERVAL_SECONDS,
-    });
+    assert.equal(pendingPoll.httpStatus, 200);
+    assert.equal(pendingPoll.body.status, 'pending');
+    assert.equal(pendingPoll.body.request_id, created.request_id);
+    assert.equal(pendingPoll.body.user_code, created.user_code);
+    assert.equal(pendingPoll.body.label, 'Claude Code: render overview');
+    assert.equal(pendingPoll.body.requested_ttl_seconds, 3600);
+    assert.equal(pendingPoll.body.requested_sliding, true);
+    assert.equal(pendingPoll.body.expires_at, created.expires_at);
+    assert.equal(pendingPoll.body.poll_interval_seconds, POLL_INTERVAL_SECONDS);
+    assert.equal(pendingPoll.body.agent_identity.kind, 'pending_request');
+    assert.equal(pendingPoll.body.agent_identity.edit_url, created.poll_url);
 
     // listPending exposes metadata only (no poll_token / hash / secret)
     const listed = store.listPending({ catalog });
@@ -153,15 +199,23 @@ test('full 4-step device approval lifecycle: 201 -> 202 pending -> approve -> 20
     assert.equal(pickup.httpStatus, 200);
     assert.equal(pickup.body.status, 'approved');
     assert.equal(pickup.body.request_id, created.request_id);
+    assert.equal(pickup.body.key_id, approved.token.id);
+    assert.equal(pickup.body.token_id, approved.token.id);
     assert.equal(pickup.body.entity_id, entity.id);
     assert.equal(pickup.body.entity_name, 'Architecture Space');
+    assert.equal(pickup.body.label, 'Claude Code: render overview');
     assert.match(pickup.body.token, /^ve_[A-Za-z0-9_-]{43}$/);
-    assert.equal(pickup.body.token_id, approved.token.id);
     assert.equal(pickup.body.expires_at, approved.token.expiresAt);
     assert.equal(pickup.body.ttl_seconds, 3600);
     assert.equal(pickup.body.sliding, true);
+    assert.equal(pickup.body.agent_identity.kind, 'active_key');
+    assert.equal(pickup.body.agent_identity.id, approved.token.id);
+    assert.equal(pickup.body.agent_identity.scope, entity.id);
+    assert.equal(pickup.body.agent_identity.edit_url, `${PUBLIC_URL}/api/entities/${entity.id}/agent/me`);
     assert.ok(pickup.body.instructions.includes(`VE_KEY='${pickup.body.token}'`));
     assert.ok(pickup.body.instructions.includes('NEVER echo, print, commit, or paste'));
+    assert.ok(pickup.body.instructions.includes('0600'));
+    assert.ok(pickup.body.instructions.includes('/agent/me'));
     assert.ok(pickup.body.instructions.includes('sliding renewal'));
     assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(pickup.body.instructions), false, 'All bootstrap placeholders must be rendered');
 
@@ -171,7 +225,7 @@ test('full 4-step device approval lifecycle: 201 -> 202 pending -> approve -> 20
     assert.equal(authed?.entityId, entity.id);
     assert.equal(authed?.tokenId, approved.token.id);
 
-    // Second poll -> 410 Gone (one-time pickup consumed)
+    // Second poll -> 410 Gone (one-time pickup consumed; terminal agent_identity has no edit_url)
     const secondPoll = store.pollRequest({
       entityId: entity.id,
       requestId: created.request_id,
@@ -179,8 +233,11 @@ test('full 4-step device approval lifecycle: 201 -> 202 pending -> approve -> 20
     });
     assert.equal(secondPoll.httpStatus, 410);
     assert.equal(secondPoll.body.status, 'consumed');
+    assert.equal(secondPoll.body.agent_identity.kind, 'pending_request');
+    assert.equal('edit_url' in secondPoll.body.agent_identity, false);
   } finally {
     store.close();
+    tokens.close();
   }
 }));
 
@@ -207,7 +264,10 @@ test('deny flow returns 200 denied once then 410 consumed', () => withTempDir(as
       pollToken: created.poll_token,
     });
     assert.equal(firstPoll.httpStatus, 200);
-    assert.deepEqual(firstPoll.body, { status: 'denied', request_id: created.request_id });
+    assert.equal(firstPoll.body.status, 'denied');
+    assert.equal(firstPoll.body.request_id, created.request_id);
+    assert.equal(firstPoll.body.agent_identity.kind, 'pending_request');
+    assert.equal('edit_url' in firstPoll.body.agent_identity, false);
 
     const secondPoll = store.pollRequest({
       entityId: entity.id,
@@ -216,8 +276,121 @@ test('deny flow returns 200 denied once then 410 consumed', () => withTempDir(as
     });
     assert.equal(secondPoll.httpStatus, 410);
     assert.equal(secondPoll.body.status, 'consumed');
+    assert.equal('edit_url' in secondPoll.body.agent_identity, false);
   } finally {
     store.close();
+  }
+}));
+
+test('PATCH and DELETE pending requests: update, cancel, 409 when approved, 410 when terminal', () => withTempDir(async dir => {
+  let now = Date.UTC(2026, 5, 1, 12, 0, 0);
+  const catalog = await createCatalog(dir);
+  const entity = await catalog.create('edit-space', 'Edit Space');
+  const tokens = await createTokens(dir, catalog, { now: () => now });
+  const eventsSeen = [];
+  const store = createAgentApprovalStore({
+    now: () => now,
+    onRequestCreated: r => eventsSeen.push({ type: 'created', id: r.request_id }),
+    onRequestUpdated: r => eventsSeen.push({ type: 'updated', id: r.request_id, label: r.label, ttl: r.requested_ttl_seconds, sliding: r.requested_sliding }),
+    onRequestCancelled: r => eventsSeen.push({ type: 'cancelled', id: r.request_id }),
+  });
+
+  try {
+    const r1 = store.createRequest({
+      entityId: entity.id,
+      entityExists: true,
+      body: { label: 'Agent: draft', ttl_seconds: 1800, sliding: false },
+      publicUrl: PUBLIC_URL,
+    });
+    // Empty PATCH or unknown field -> 400
+    assert.throws(
+      () => store.updateRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token, body: {} }),
+      err => err instanceof ApiError && err.status === 400,
+    );
+    assert.throws(
+      () => store.updateRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token, body: { bogus: 1 } }),
+      err => err instanceof ApiError && err.status === 400,
+    );
+    assert.throws(
+      () => store.updateRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token, body: { ttl_seconds: null } }),
+      err => err instanceof ApiError && err.status === 400,
+    );
+
+    // Valid PATCH -> 200, emits request.updated
+    const updated = store.updateRequest({
+      entityId: entity.id,
+      requestId: r1.request_id,
+      pollToken: r1.poll_token,
+      body: { label: 'Agent: final task', ttl_seconds: 7200, sliding: true },
+    });
+    assert.equal(updated.httpStatus, 200);
+    assert.equal(updated.body.label, 'Agent: final task');
+    assert.equal(updated.body.requested_ttl_seconds, 7200);
+    assert.equal(updated.body.requested_sliding, true);
+    assert.equal(updated.body.agent_identity.label, 'Agent: final task');
+
+    // DELETE pending -> 200 cancelled, emits cancelled
+    const cancelled = store.cancelRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token });
+    assert.equal(cancelled.httpStatus, 200);
+    assert.equal(cancelled.body.status, 'cancelled');
+    assert.equal('edit_url' in cancelled.body.agent_identity, false);
+    assert.equal(store.listPending({ catalog }).length, 0);
+
+    // Second DELETE / PATCH / GET -> 410 Gone
+    assert.equal(store.cancelRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token }).httpStatus, 410);
+    assert.equal(store.updateRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token, body: { label: 'Late' } }).httpStatus, 410);
+    assert.equal(store.pollRequest({ entityId: entity.id, requestId: r1.request_id, pollToken: r1.poll_token }).httpStatus, 410);
+
+    // Approved request -> PATCH & DELETE return 409 Conflict with active_key identity
+    const r2 = store.createRequest({
+      entityId: entity.id,
+      entityExists: true,
+      body: { label: 'Approved Agent', ttl_seconds: 3600 },
+      publicUrl: PUBLIC_URL,
+    });
+    const app2 = await store.approveRequest({
+      entityId: entity.id,
+      requestId: r2.request_id,
+      entity,
+      approvedBy: 'Owner',
+      createToken: (eid, name, ttl, opts) => tokens.create(eid, name, ttl, opts),
+      getTemplate: () => bootstrapTemplate,
+      publicUrl: PUBLIC_URL,
+    });
+    const patchApproved = store.updateRequest({
+      entityId: entity.id,
+      requestId: r2.request_id,
+      pollToken: r2.poll_token,
+      body: { label: 'Too late' },
+    });
+    assert.equal(patchApproved.httpStatus, 409);
+    assert.equal(patchApproved.body.status, 'approved');
+    assert.equal(patchApproved.body.agent_identity.kind, 'active_key');
+    assert.equal(patchApproved.body.agent_identity.id, app2.token.id);
+
+    const cancelApproved = store.cancelRequest({
+      entityId: entity.id,
+      requestId: r2.request_id,
+      pollToken: r2.poll_token,
+    });
+    assert.equal(cancelApproved.httpStatus, 409);
+    assert.equal(cancelApproved.body.status, 'approved');
+    assert.equal(cancelApproved.body.agent_identity.kind, 'active_key');
+
+    // Phantom request emits ZERO outbound callbacks on create/update/cancel
+    const beforeLen = eventsSeen.length;
+    const ghost = store.createRequest({
+      entityId: 'ghost-folder',
+      entityExists: false,
+      body: { label: 'Ghost' },
+      publicUrl: PUBLIC_URL,
+    });
+    assert.equal(store.updateRequest({ entityId: 'ghost-folder', requestId: ghost.request_id, pollToken: ghost.poll_token, body: { label: 'Ghost 2' } }).httpStatus, 200);
+    assert.equal(store.cancelRequest({ entityId: 'ghost-folder', requestId: ghost.request_id, pollToken: ghost.poll_token }).httpStatus, 200);
+    assert.equal(eventsSeen.length, beforeLen, 'Phantom requests must never emit outbound events');
+  } finally {
+    store.close();
+    tokens.close();
   }
 }));
 
@@ -237,7 +410,7 @@ test('pending expiry (10m) and pickup expiry (2m or shorter token TTL) with inje
       publicUrl: PUBLIC_URL,
     });
     now += REQUEST_TTL_MS - 1;
-    assert.equal(store.pollRequest({ entityId: entity.id, requestId: req1.request_id, pollToken: req1.poll_token }).httpStatus, 202);
+    assert.equal(store.pollRequest({ entityId: entity.id, requestId: req1.request_id, pollToken: req1.poll_token }).httpStatus, 200);
     now += 1;
     assert.equal(store.listPending({ catalog }).length, 0);
     await assert.rejects(
@@ -324,7 +497,7 @@ test('anti-enumeration and isolated phantom quota do not affect real entities', 
 
     // Identical response key structure
     assert.deepEqual(Object.keys(ghostRes).sort(), Object.keys(realRes).sort());
-    assert.equal(store.pollRequest({ entityId: 'nonexistent-space', requestId: ghostRes.request_id, pollToken: ghostRes.poll_token }).httpStatus, 202);
+    assert.equal(store.pollRequest({ entityId: 'nonexistent-space', requestId: ghostRes.request_id, pollToken: ghostRes.poll_token }).httpStatus, 200);
 
     // Phantom never appears in listPending and cannot be approved/denied
     const pending = store.listPending({ catalog });
@@ -439,8 +612,9 @@ test('strict validation, label sanitization, prompt builders, and file/folder in
     assert.equal(/\p{Cc}/u.test(pendingItem.label), false);
     assert.ok(pendingItem.label.startsWith('Agent Name xxx'));
 
-    // Invalid ttl_seconds rejected
-    for (const badTtl of [0, -10, 1.5, '3600', true, null, 2592001]) {
+    // Invalid ttl_seconds rejected (must be 1..604800)
+    assert.equal(MAX_TTL_SECONDS, 604800);
+    for (const badTtl of [0, -10, 1.5, '3600', true, null, 604801, 2592000]) {
       assert.throws(
         () => store.createRequest({ entityId: entity.id, entityExists: true, body: { label: 'A', ttl_seconds: badTtl }, publicUrl: PUBLIC_URL }),
         err => err instanceof ApiError && err.status === 400,
@@ -476,7 +650,7 @@ test('strict validation, label sanitization, prompt builders, and file/folder in
       err => err instanceof ApiError && err.status === 400,
     );
 
-    // Approve overrides validation: unknown field & ttl_seconds: null + sliding: true -> 400
+    // Approve overrides validation: unknown field, ttl_seconds: null, and ttl_seconds > 604800 -> 400
     await assert.rejects(
       () => store.approveRequest({
         entityId: entity.id,
@@ -490,36 +664,38 @@ test('strict validation, label sanitization, prompt builders, and file/folder in
       }),
       err => err instanceof ApiError && err.status === 400,
     );
-    await assert.rejects(
-      () => store.approveRequest({
-        entityId: entity.id,
-        requestId: sanitizedReq.request_id,
-        overrides: { ttl_seconds: null, sliding: true },
-        entity,
-        approvedBy: 'Owner',
-        createToken: (eid, name, ttl, opts) => tokens.create(eid, name, ttl, opts),
-        getTemplate: () => bootstrapTemplate,
-        publicUrl: PUBLIC_URL,
-      }),
-      err => err instanceof ApiError && err.status === 400,
-    );
+    for (const badOverride of [{ ttl_seconds: null }, { ttl_seconds: null, sliding: true }, { ttl_seconds: 604801 }, { ttl_seconds: 0 }]) {
+      await assert.rejects(
+        () => store.approveRequest({
+          entityId: entity.id,
+          requestId: sanitizedReq.request_id,
+          overrides: badOverride,
+          entity,
+          approvedBy: 'Owner',
+          createToken: (eid, name, ttl, opts) => tokens.create(eid, name, ttl, opts),
+          getTemplate: () => bootstrapTemplate,
+          publicUrl: PUBLIC_URL,
+        }),
+        err => err instanceof ApiError && err.status === 400,
+      );
+    }
 
-    // Approve with ttl_seconds: null (No expiry) succeeds
-    const noExpApproved = await store.approveRequest({
+    // Approve with max 7d TTL (604800) and label override succeeds
+    const maxTtlApproved = await store.approveRequest({
       entityId: entity.id,
       requestId: sanitizedReq.request_id,
-      overrides: { ttl_seconds: null, label: 'Permanent Key' },
+      overrides: { ttl_seconds: 604800, label: 'Seven Day Key' },
       entity,
       approvedBy: 'Alice',
       createToken: (eid, name, ttl, opts) => tokens.create(eid, name, ttl, opts),
       getTemplate: () => bootstrapTemplate,
       publicUrl: PUBLIC_URL,
     });
-    assert.equal(Object.hasOwn(noExpApproved.token, 'expiresAt'), false);
-    assert.equal(noExpApproved.token.ttlSeconds, null);
-    assert.equal(noExpApproved.token.sliding, false);
-    assert.equal(noExpApproved.token.name, 'Permanent Key');
-    assert.equal(noExpApproved.token.approvedBy, 'Alice');
+    assert.equal(maxTtlApproved.token.ttlSeconds, 604800);
+    assert.equal(maxTtlApproved.token.sliding, false);
+    assert.equal(maxTtlApproved.token.name, 'Seven Day Key');
+    assert.equal(maxTtlApproved.token.approvedBy, 'Alice');
+    assert.equal(maxTtlApproved.token.requestId, sanitizedReq.request_id);
 
     // buildShortPrompt for root, folder, and file
     const rootPrompt = buildShortPrompt({ publicUrl: PUBLIC_URL, entityId: entity.id, entityName: 'Docs Space' });
@@ -566,9 +742,10 @@ test('strict validation, label sanitization, prompt builders, and file/folder in
     assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(folderInstr), false);
     assert.ok(folderInstr.includes('https://ve.example.com/api/entities/docs-space/files/guides/guides/example.html'));
     assert.ok(folderInstr.includes('no expiry'));
-    assert.deepEqual([...TTL_PRESETS], [900, 3600, 28800, 86400, 604800, 2592000]);
+    assert.deepEqual([...TTL_PRESETS], [900, 3600, 28800, 86400, 604800]);
   } finally {
     store.close();
+    tokens.close();
   }
 }));
 
@@ -647,9 +824,10 @@ test('pickup sync on token edit, wipe on revoke, and entity deletion cleanup', (
       () => store.pollRequest({ entityId: entA.id, requestId: rA.request_id, pollToken: rA.poll_token }),
       err => err instanceof ApiError && err.status === 401,
     );
-    assert.equal(store.pollRequest({ entityId: entB.id, requestId: rB.request_id, pollToken: rB.poll_token }).httpStatus, 202);
+    assert.equal(store.pollRequest({ entityId: entB.id, requestId: rB.request_id, pollToken: rB.poll_token }).httpStatus, 200);
   } finally {
     store.close();
+    tokens.close();
   }
 }));
 
@@ -810,7 +988,8 @@ async function waitHealthy(baseUrl) {
 function bindMountArgs() {
   const bindFiles = [
     'server.mjs', 'catalog.mjs', 'anchors.mjs', 'comments.mjs', 'events.mjs',
-    'accounts.mjs', 'agent-approval.mjs', 'history.mjs', 'skills.mjs', 'tokens.mjs', 'index.html',
+    'accounts.mjs', 'agent-approval.mjs', 'approval-adapter.mjs', 'wordlist.mjs',
+    'history.mjs', 'skills.mjs', 'tokens.mjs', 'index.html',
   ];
   const args = [];
   for (const file of bindFiles) {
@@ -921,9 +1100,18 @@ test('HTTP E2E: public device flow, RBAC (admin/user/viewer/agent/skill-editor),
     });
     assert.equal(createdReq.status, 201);
     assert.equal(createdReq.headers.get('cache-control'), 'no-store');
+    assertValidFiveWordCode(createdReq.data.user_code);
+    assert.equal(createdReq.data.label, 'Codex: draw pipeline');
+    assert.equal(createdReq.data.agent_identity.kind, 'pending_request');
+    assert.equal(createdReq.headers.get('x-agent-identity-kind'), 'pending_request');
+    assert.equal(createdReq.headers.get('x-agent-id'), createdReq.data.request_id);
+    assert.equal(createdReq.headers.get('x-agent-scope'), 'demo-folder');
+    assert.equal(createdReq.headers.get('x-agent-label'), 'Codex: draw pipeline');
+    assert.equal(createdReq.headers.get('x-agent-edit-url'), createdReq.data.poll_url);
+    assert.ok(createdReq.headers.get('access-control-expose-headers')?.includes('X-Agent-Identity-Kind'));
     assert.match(createdReq.data.poll_token, /^ve_poll_/);
 
-    // 3. Public GET poll: rejects missing token & cookie-only; returns 202 with poll_token
+    // 3. Public GET/PATCH poll: rejects missing token & cookie-only; returns 200 with poll_token
     assert.equal((await req(`/api/entities/demo-folder/agent/requests/${createdReq.data.request_id}`, { auth: null })).status, 401);
     assert.equal((await req(`/api/entities/demo-folder/agent/requests/${createdReq.data.request_id}`, {
       auth: null, headers: { Cookie: adminCookie },
@@ -932,9 +1120,24 @@ test('HTTP E2E: public device flow, RBAC (admin/user/viewer/agent/skill-editor),
     const pendingPoll = await req(`/api/entities/demo-folder/agent/requests/${createdReq.data.request_id}`, {
       auth: createdReq.data.poll_token,
     });
-    assert.equal(pendingPoll.status, 202);
+    assert.equal(pendingPoll.status, 200);
     assert.equal(pendingPoll.headers.get('cache-control'), 'no-store');
     assert.equal(pendingPoll.data.status, 'pending');
+    assert.equal(pendingPoll.data.label, 'Codex: draw pipeline');
+    assert.equal(pendingPoll.data.agent_identity.kind, 'pending_request');
+
+    // PATCH pending request with UTF-8 label -> verifies percent-encoded X-Agent-Label
+    const patchedPending = await req(`/api/entities/demo-folder/agent/requests/${createdReq.data.request_id}`, {
+      method: 'PATCH',
+      auth: createdReq.data.poll_token,
+      body: { label: 'Codex: 绘制管线 100%', ttl_seconds: 1800, sliding: true },
+    });
+    assert.equal(patchedPending.status, 200);
+    assert.equal(patchedPending.data.label, 'Codex: 绘制管线 100%');
+    assert.equal(patchedPending.data.requested_ttl_seconds, 1800);
+    assert.equal(patchedPending.data.requested_sliding, true);
+    assert.equal(patchedPending.headers.get('x-agent-label'), encodeHeaderValue('Codex: 绘制管线 100%'));
+    assert.equal(decodeURIComponent(patchedPending.headers.get('x-agent-label')), 'Codex: 绘制管线 100%');
 
     // 4. Management list & CSRF/RBAC checks
     const globalPending = await req('/api/agent/requests', { auth: userToken });
@@ -991,14 +1194,72 @@ test('HTTP E2E: public device flow, RBAC (admin/user/viewer/agent/skill-editor),
     });
     assert.equal(secondPoll.status, 410);
 
-    // 8. Issued agent key works on scoped API, is denied management routes (403), and updates accessCount/lastUsedAt
-    assert.equal((await req('/api/entities/demo-folder/tree', { auth: pickup.data.token })).status, 200);
+    // 8. GET/PATCH /agent/me BEFORE any business call -> GET must NOT increment accessCount or lastUsedAt
+    const meWrongScope = await req('/api/entities/other-folder/agent/me', { auth: pickup.data.token });
+    assert.equal(meWrongScope.status, 403);
+    const meNoAuth = await req('/api/entities/demo-folder/agent/me', { auth: null, headers: { Cookie: adminCookie } });
+    assert.equal(meNoAuth.status, 401);
+    assert.equal(meNoAuth.headers.get('www-authenticate'), 'Bearer');
+
+    const meGet = await req('/api/entities/demo-folder/agent/me', { auth: pickup.data.token });
+    assert.equal(meGet.status, 200);
+    assert.equal(meGet.data.key_id, approved.data.token.id);
+    assert.equal(meGet.data.token_id, approved.data.token.id);
+    assert.equal(meGet.data.entity_id, 'demo-folder');
+    assert.equal(meGet.data.entity_name, 'Demo Folder');
+    assert.equal(meGet.data.label, 'Codex: 绘制管线 100%');
+    assert.equal(meGet.data.ttl_seconds, 7200);
+    assert.equal(meGet.data.sliding, true);
+    assert.equal(meGet.data.agent_identity.kind, 'active_key');
+    assert.equal(meGet.headers.get('x-agent-identity-kind'), 'active_key');
+    assert.equal(meGet.headers.get('x-agent-id'), approved.data.token.id);
+
+    const listedBeforeUse = await req('/api/entities/demo-folder/tokens');
+    const tokBeforeUse = listedBeforeUse.data.tokens.find(t => t.id === approved.data.token.id);
+    assert.equal(tokBeforeUse.accessCount, 0, 'GET /agent/me must NOT increment accessCount');
+    assert.equal(tokBeforeUse.lastUsedAt, null, 'GET /agent/me must NOT update lastUsedAt');
+
+    // PATCH /agent/me rejects unknown fields and updates label cleanly
+    assert.equal((await req('/api/entities/demo-folder/agent/me', {
+      method: 'PATCH', auth: pickup.data.token, body: { label: 'Bad', ttl_seconds: 10 },
+    })).status, 400);
+    const mePatch = await req('/api/entities/demo-folder/agent/me', {
+      method: 'PATCH', auth: pickup.data.token, body: { label: 'Codex: renamed task' },
+    });
+    assert.equal(mePatch.status, 200);
+    assert.equal(mePatch.data.label, 'Codex: renamed task');
+    assert.equal(mePatch.headers.get('x-agent-label'), 'Codex: renamed task');
+
+    // Issued agent key works on scoped API, echoes X-Agent-* headers, is denied management routes (403), and updates accessCount/lastUsedAt
+    const treeRes = await req('/api/entities/demo-folder/tree', { auth: pickup.data.token });
+    assert.equal(treeRes.status, 200);
+    assert.equal(treeRes.headers.get('x-agent-identity-kind'), 'active_key');
+    assert.equal(treeRes.headers.get('x-agent-id'), approved.data.token.id);
+    assert.equal(treeRes.headers.get('x-agent-scope'), 'demo-folder');
+    assert.equal(treeRes.headers.get('x-agent-label'), 'Codex: renamed task');
+    assert.equal(treeRes.headers.get('x-agent-edit-url'), `${baseUrl}/api/entities/demo-folder/agent/me`);
     assert.equal((await req('/api/agent/requests', { auth: pickup.data.token })).status, 403);
     assert.equal((await req('/api/entities/demo-folder/agent/prompt', { auth: pickup.data.token })).status, 403);
+
+    // DELETE pending request over HTTP -> 200 cancelled, then 410
+    const reqCancel = await req('/api/entities/demo-folder/agent/requests', {
+      method: 'POST', auth: null, body: { label: 'Cancelable Agent' },
+    });
+    assert.equal(reqCancel.status, 201);
+    const delRes = await req(`/api/entities/demo-folder/agent/requests/${reqCancel.data.request_id}`, {
+      method: 'DELETE', auth: reqCancel.data.poll_token,
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.status, 'cancelled');
+    assert.equal(delRes.headers.get('x-agent-edit-url'), null);
+    assert.equal((await req(`/api/entities/demo-folder/agent/requests/${reqCancel.data.request_id}`, {
+      auth: reqCancel.data.poll_token,
+    })).status, 410);
 
     const listedTokens = await req('/api/entities/demo-folder/tokens');
     assert.equal(listedTokens.status, 200);
     const tokMeta = listedTokens.data.tokens.find(t => t.id === approved.data.token.id);
+    assert.equal(tokMeta.name, 'Codex: renamed task');
     assert.ok(tokMeta.accessCount >= 1);
     assert.equal(typeof tokMeta.lastUsedAt, 'string');
     assert.equal(tokMeta.sliding, true);

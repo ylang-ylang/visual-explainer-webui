@@ -218,20 +218,29 @@ try {
   });
   assert.equal(createReq.status, 201, createReq.text);
   assert.equal(createReq.headers.get('cache-control'), 'no-store');
-  assert.match(createReq.data.user_code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.match(createReq.data.user_code, /^[a-z]{4,6}(?:-[a-z]{4,6}){4}$/);
+  assert.equal(createReq.data.label, agentLabel);
+  assert.equal(createReq.data.requested_ttl_seconds, 3600);
+  assert.equal(createReq.data.requested_sliding, false);
+  assert.equal(createReq.data.agent_identity?.kind, 'pending_request');
+  assert.equal(createReq.headers.get('x-agent-identity-kind'), 'pending_request');
+  assert.equal(createReq.headers.get('x-agent-id'), createReq.data.request_id);
+  assert.equal(createReq.headers.get('x-agent-scope'), entity.id);
   assert.ok(createReq.data.request_id);
   assert.ok(createReq.data.approval_url.startsWith(`${base.origin}/?agent=${entity.id}&req=${createReq.data.request_id}`));
   assert.match(createReq.data.poll_token, /^ve_poll_[A-Za-z0-9_-]+$/);
   redactedSecrets.push(createReq.data.poll_token);
 
-  // 1d. Poll GET before approval -> 202 { status: 'pending' }
+  // 1d. Poll GET before approval -> 200 { status: 'pending' }
   const prePoll = await req(`/api/entities/${entity.id}/agent/requests/${createReq.data.request_id}`, {
     token: createReq.data.poll_token,
   });
-  assert.equal(prePoll.status, 202, prePoll.text);
+  assert.equal(prePoll.status, 200, prePoll.text);
   assert.equal(prePoll.headers.get('cache-control'), 'no-store');
   assert.equal(prePoll.data.status, 'pending');
   assert.equal(prePoll.data.user_code, createReq.data.user_code);
+  assert.equal(prePoll.data.label, agentLabel);
+  assert.equal(prePoll.data.agent_identity?.kind, 'pending_request');
 
   // 1e. Unauthenticated NEW browser context opens approval_url (/?agent=...&req=...)
   const deepLinkCtx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
@@ -260,6 +269,10 @@ try {
 
   // Check fonts inside #api-dialog with pending row visible
   await assertMinFontSize(deepLinkPage, '#api-dialog', 12);
+
+  // Verify pending approval TTL dropdown offers 15m/1h/8h/24h/7d only (no 30d or No expiry)
+  const pendingTtlValues = await highlightedRow.locator('.inline-ttl-select option').evaluateAll(opts => opts.map(o => o.value));
+  assert.deepEqual(pendingTtlValues, ['900', '3600', '28800', '86400', '604800']);
 
   // 1f. Override TTL (86400) and Sliding (true) in the pending row, then click Approve
   await highlightedRow.locator('.inline-ttl-select').selectOption('86400');
@@ -293,7 +306,11 @@ try {
   assert.equal(pickup.status, 200, pickup.text);
   assert.equal(pickup.headers.get('cache-control'), 'no-store');
   assert.equal(pickup.data.status, 'approved');
+  assert.equal(pickup.data.key_id, approvedTokenId);
   assert.equal(pickup.data.token_id, approvedTokenId);
+  assert.equal(pickup.data.label, agentLabel);
+  assert.equal(pickup.data.agent_identity?.kind, 'active_key');
+  assert.equal(pickup.headers.get('x-agent-identity-kind'), 'active_key');
   assert.equal(pickup.data.ttl_seconds, 86400);
   assert.equal(pickup.data.sliding, true);
   assert.match(pickup.data.token, /^ve_[A-Za-z0-9_-]{43}$/);
@@ -306,6 +323,8 @@ try {
   assert.ok(instructions.includes('-X PUT'), 'Pickup instructions must include PUT publish command');
   assert.ok(instructions.includes('watch.sh'), 'Pickup instructions must include watch.sh watcher guidance');
   assert.ok(instructions.includes('sliding renewal'), 'Pickup instructions must reflect overridden sliding TTL');
+  assert.ok(instructions.includes('0600'), 'Pickup instructions must document private 0600 persistence');
+  assert.ok(instructions.includes('/agent/me'), 'Pickup instructions must document /agent/me');
 
   // 1h. Agent polls GET a second time -> 410 Gone (plaintext wiped)
   const secondPoll = await req(`/api/entities/${entity.id}/agent/requests/${createReq.data.request_id}`, {
@@ -468,7 +487,7 @@ try {
     Object.keys(createReq.data).sort(),
     'Nonexistent entity request must return identical 201 JSON structure',
   );
-  assert.match(phantomReq.data.user_code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.match(phantomReq.data.user_code, /^[a-z]{4,6}(?:-[a-z]{4,6}){4}$/);
   assert.match(phantomReq.data.poll_token, /^ve_poll_[A-Za-z0-9_-]+$/);
   redactedSecrets.push(phantomReq.data.poll_token);
 

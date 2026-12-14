@@ -686,10 +686,13 @@
       background: var(--accent-soft);
       color: var(--accent);
       font-family: var(--font-mono);
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 700;
-      letter-spacing: 0.06em;
-      white-space: nowrap;
+      letter-spacing: 0.02em;
+      line-height: 1.35;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
     .approval-scope-tag {
       display: inline-flex;
@@ -3232,6 +3235,7 @@
       '- Page & child-page templates catalog: {{ORIGINAL_BASE}}/templates (default: {{ORIGINAL_BASE}}/templates/default.md)',
       '- Incremental skill diff (when `skillsRev` advances): {{ORIGINAL_BASE}}/changes?since=<oldRev>',
       '- Zero-idle-token comment watcher script: {{ORIGINAL_BASE}}/watch.sh',
+      '- Active key identity (`GET` metadata / `PATCH` `{"label":"<agent-name>: <brief-task>"}` rename; responses also echo `X-Agent-*` headers): {{BASE_URL}}/agent/me',
       '',
       '## 1. Read the official skill before writing HTML',
       '',
@@ -3242,6 +3246,8 @@
       '',
       'curl --fail-with-body {{BUNDLE_URL_QUOTED}} -H "Authorization: Bearer $VE_KEY"',
       '```',
+      '',
+      '**Secret handling & private persistence:** NEVER echo, print, commit, or paste `VE_KEY` or `poll_token` into chat messages, logs, or git. For long-lived or sliding-TTL tokens, you may atomically persist `VE_KEY` to your own private `0600` file (e.g. `.secrets/`, gitignored) so it survives restarts instead of re-requesting approval.',
       '',
       'Individual docs (`{{ORIGINAL_BASE}}/SKILL.md`, `{{ORIGINAL_BASE}}/references/style-guide.md`, `{{ORIGINAL_BASE}}/references/<name>.md`) also remain available separately, and `?refs=...` can include extra references like `motion` in one call.',
       '**Page & child-page templates:** The `/bundle` index JSON (and `GET {{ORIGINAL_BASE}}/templates`) lists available multi-page templates (`id`, `default`, `whenToUse`, `url`). Before structuring a diagram, proposal, or multi-page Wiki, fetch the matching template (default: `GET {{ORIGINAL_BASE}}/templates/default.md`, or another template from the catalog if the user asks for it or `whenToUse` fits better) with `Authorization: Bearer $VE_KEY`. Follow the template for multi-page architecture, entity-vs-proposal separation, anti-repetition density, and component diffs, and upstream `SKILL.md` / `references/*` for single-page visual rendering & checksheet QA.',
@@ -5810,12 +5816,15 @@
     }
 
     /* Agent Device Approval & Folder/File API Dialog */
-    const AGENT_TTL_PRESETS = [
+    const AGENT_APPROVAL_TTL_PRESETS = [
       { value: '900', seconds: 900, label: '15m' },
       { value: '3600', seconds: 3600, label: '1h' },
       { value: '28800', seconds: 28800, label: '8h' },
       { value: '86400', seconds: 86400, label: '24h' },
       { value: '604800', seconds: 604800, label: '7d' },
+    ];
+    const AGENT_TTL_PRESETS = [
+      ...AGENT_APPROVAL_TTL_PRESETS,
       { value: '2592000', seconds: 2592000, label: '30d' },
     ];
     function shellQuote(value) { return "'" + String(value).replaceAll("'", "'\\''") + "'"; }
@@ -5871,8 +5880,9 @@
       const userCode = String(raw?.user_code || raw?.userCode || '');
       const label = String(raw?.label || 'Agent');
       const rawTtl = raw?.requested_ttl_seconds ?? raw?.ttl_seconds ?? raw?.ttlSeconds ?? 3600;
-      const ttlSeconds = rawTtl === null ? null : (Number.isInteger(Number(rawTtl)) && Number(rawTtl) >= 1 ? Number(rawTtl) : 3600);
-      const sliding = ttlSeconds === null ? false : Boolean(raw?.requested_sliding ?? raw?.sliding ?? false);
+      const numTtl = Number(rawTtl);
+      const ttlSeconds = Number.isInteger(numTtl) && numTtl >= 1 && numTtl <= 604800 ? numTtl : 3600;
+      const sliding = Boolean(raw?.requested_sliding ?? raw?.sliding ?? false);
       return {
         requestId,
         entityId,
@@ -5892,9 +5902,13 @@
       if (!draft) {
         draft = {
           ttlSeconds: req.ttlSeconds,
-          sliding: req.ttlSeconds === null ? false : Boolean(req.sliding),
+          sliding: Boolean(req.sliding),
+          dirty: false,
         };
         approvalDrafts.set(req.requestId, draft);
+      } else if (!draft.dirty) {
+        draft.ttlSeconds = req.ttlSeconds;
+        draft.sliding = Boolean(req.sliding);
       }
       return draft;
     }
@@ -5908,11 +5922,11 @@
       const noneOpt = [...select.options].find(item => item.value === 'none') || null;
       select.insertBefore(opt, noneOpt);
     }
-    function createTtlSelect(selectedTtlSeconds, ariaLabel) {
+    function createTtlSelect(selectedTtlSeconds, ariaLabel, { presets = AGENT_TTL_PRESETS, allowNoExpiry = true } = {}) {
       const select = document.createElement('select');
       select.className = 'inline-ttl-select';
       select.setAttribute('aria-label', ariaLabel);
-      const options = AGENT_TTL_PRESETS.map(p => ({ ...p }));
+      const options = presets.map(p => ({ ...p }));
       if (selectedTtlSeconds !== null && selectedTtlSeconds !== undefined && !options.some(o => o.seconds === selectedTtlSeconds)) {
         options.push({
           value: String(selectedTtlSeconds),
@@ -5927,11 +5941,13 @@
         opt.textContent = item.label;
         select.append(opt);
       }
-      const noneOpt = document.createElement('option');
-      noneOpt.value = 'none';
-      noneOpt.textContent = 'No expiry';
-      select.append(noneOpt);
-      select.value = selectedTtlSeconds === null ? 'none' : String(selectedTtlSeconds);
+      if (allowNoExpiry) {
+        const noneOpt = document.createElement('option');
+        noneOpt.value = 'none';
+        noneOpt.textContent = 'No expiry';
+        select.append(noneOpt);
+      }
+      select.value = selectedTtlSeconds === null && allowNoExpiry ? 'none' : String(selectedTtlSeconds ?? 3600);
       return select;
     }
     function createSlidingControl(checked, disabled, ariaLabel) {
@@ -6244,32 +6260,22 @@
       const controls = document.createElement('div');
       controls.className = 'approval-controls';
 
-      const ttlSelect = createTtlSelect(draft.ttlSeconds, `Key validity for ${req.label}`);
-      const isNone = draft.ttlSeconds === null;
-      const slidingCtrl = createSlidingControl(draft.sliding, isNone, `Sliding renewal for ${req.label}`);
+      const ttlSelect = createTtlSelect(draft.ttlSeconds, `Key validity for ${req.label}`, {
+        presets: AGENT_APPROVAL_TTL_PRESETS,
+        allowNoExpiry: false,
+      });
+      const slidingCtrl = createSlidingControl(draft.sliding, false, `Sliding renewal for ${req.label}`);
 
       ttlSelect.addEventListener('change', () => {
-        const nextTtl = ttlSelect.value === 'none' ? null : Number(ttlSelect.value);
-        draft.ttlSeconds = nextTtl;
-        if (nextTtl === null) {
-          draft.sliding = false;
-          slidingCtrl.input.checked = false;
-          slidingCtrl.input.disabled = true;
-          slidingCtrl.label.classList.add('is-disabled');
-        } else {
-          slidingCtrl.input.disabled = false;
-          slidingCtrl.label.classList.remove('is-disabled');
-        }
+        draft.ttlSeconds = Number(ttlSelect.value);
+        draft.dirty = true;
+        slidingCtrl.input.disabled = false;
+        slidingCtrl.label.classList.remove('is-disabled');
         syncApprovalDraftAcrossUI(req.requestId, ttlSelect);
       });
       slidingCtrl.input.addEventListener('change', () => {
-        if (draft.ttlSeconds === null) {
-          slidingCtrl.input.checked = false;
-          slidingCtrl.input.disabled = true;
-          slidingCtrl.label.classList.add('is-disabled');
-          return;
-        }
         draft.sliding = slidingCtrl.input.checked;
+        draft.dirty = true;
         syncApprovalDraftAcrossUI(req.requestId, slidingCtrl.input);
       });
 
@@ -6322,6 +6328,8 @@
         if (!row) {
           row = createApprovalItemElement(item, options);
         } else {
+          const nameEl = row.querySelector('.approval-agent-name');
+          if (nameEl && nameEl.textContent !== item.label) nameEl.textContent = item.label;
           const expEl = row.querySelector('.approval-expires');
           if (expEl) expEl.textContent = formatRemainingTime(item.expiresAt);
           const highlighted = Boolean(options.highlightRequestId && item.requestId === options.highlightRequestId);
@@ -6572,8 +6580,8 @@
       return [
         targetLine,
         `1. Run: curl -sS -X POST ${requestUrl} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(payload))}`,
-        '   Set a clear "label" (who you are + task). Optional: "ttl_seconds" (900/3600/28800/86400/604800/2592000, default 3600), "sliding" (true/false, default false).',
-        '2. Send me ONLY the user_code and approval_url to approve in Visual Explainer (never share poll_token or bearer token), then follow the returned instructions.',
+        '   Set a clear "label" (who you are + task). Optional: "ttl_seconds" (1..604800, e.g. 900/3600/28800/86400/604800, default 3600), "sliding" (true/false, default false).',
+        '2. Send me ONLY the 5-word user_code and approval_url to approve in Visual Explainer (never share poll_token or bearer token), then follow the returned instructions.',
       ].join('\n');
     }
     function setApiPromptText(text) {

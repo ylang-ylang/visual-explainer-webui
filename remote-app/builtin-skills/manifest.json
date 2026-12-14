@@ -11,7 +11,7 @@
       ],
       "htmlFile": "explainers/overview.html",
       "sourceFile": "explainers/overview.src.html",
-      "skillHash": "85705e20bf81db85cfdd689e58f5ebceb6778c88efbb29964c7dbec48d410d6f",
+      "skillHash": "1d419306712ee984354d3db7b29bded6b574af232c7329ae1f64a90136d9d945",
       "updatedAt": "2026-12-01T16:38:00.000Z"
     },
     {
@@ -39,7 +39,7 @@
       ],
       "htmlFile": "explainers/bootstrap-prompt.html",
       "sourceFile": "explainers/bootstrap-prompt.src.html",
-      "skillHash": "0dbc38ce5817f73b3be673f4c875aa847bd7a2b92a904ccf7b335b2b83d5a507",
+      "skillHash": "703b9873d17b05b056081ccbe10d630a9c2d7ca83da8cdba3f7af24b9f0dd409",
       "updatedAt": "2026-12-01T16:38:00.000Z"
     },
     {

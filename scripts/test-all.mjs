@@ -68,7 +68,7 @@ function listTestContainers() {
     const out = execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     return new Set(
       out.split('\n').map(s => s.trim()).filter(name =>
-        /^ve-(?:wiki|comments|events-accounts|skills-ui|delete|original|organize|skills|page-urls|concurrency|wrapper|agent-approval)-(?:check|test)-/.test(name),
+        /^ve-(?:wiki|comments|events-accounts|skills-ui|delete|original|organize|skills|page-urls|concurrency|wrapper|agent-approval|approval-adapter)-(?:check|test)-/.test(name),
       ),
     );
   } catch {

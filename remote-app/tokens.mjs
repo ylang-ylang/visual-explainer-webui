@@ -5,6 +5,8 @@ import { ApiError, entityName } from './catalog.mjs';
 
 const MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
 const MAX_APPROVED_BY_CHARS = 80;
+const DEFAULT_SWEEP_INTERVAL_MS = 5000;
+const DEFAULT_HUB_UPDATE_MIN_ADVANCE_MS = 60_000;
 const REQUIRED_ENTRY_KEYS = ['createdAt', 'entityId', 'hash', 'id', 'name'];
 const ALLOWED_ENTRY_KEYS = new Set([
   ...REQUIRED_ENTRY_KEYS,
@@ -12,6 +14,7 @@ const ALLOWED_ENTRY_KEYS = new Set([
   'ttlSeconds',
   'sliding',
   'approvedBy',
+  'requestId',
 ]);
 
 const digest = secret => createHash('sha256').update(secret).digest('hex');
@@ -20,9 +23,9 @@ const isIsoTimestamp = value =>
   Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
 
-function validateTtlSeconds(expiresIn) {
-  if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > MAX_TTL_SECONDS) {
-    throw new ApiError(400, `expiresIn must be null (no expiry) or 1–${MAX_TTL_SECONDS} seconds`);
+function validateTtlSeconds(expiresIn, maxTtlSeconds = MAX_TTL_SECONDS) {
+  if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > maxTtlSeconds) {
+    throw new ApiError(400, `expiresIn must be null (no expiry) or 1–${maxTtlSeconds} seconds`);
   }
   return expiresIn;
 }
@@ -49,16 +52,34 @@ function isValidPersistedApprovedBy(value) {
   );
 }
 
+function validateRequestId(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
+    throw new ApiError(400, 'requestId must be a 32-character lowercase hex string');
+  }
+  return value;
+}
+
 const active = (entry, nowMs) => entry.expiresAt === undefined || nowMs < Date.parse(entry.expiresAt);
 
 // Mutations are serialized by the catalog queue, including entity deletion;
 // an internal write queue also protects against concurrent sliding-renewal flushes.
 export async function createTokens(outputDir, catalog, options = {}) {
   const onExpiryUpdated = typeof options.onExpiryUpdated === 'function' ? options.onExpiryUpdated : null;
+  const onSlidingGrantUpdated = typeof options.onSlidingGrantUpdated === 'function' ? options.onSlidingGrantUpdated : null;
+  const onGrantExpired = typeof options.onGrantExpired === 'function' ? options.onGrantExpired : null;
   const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
+  const sweepIntervalMs = Number.isInteger(options.sweepIntervalMs) && options.sweepIntervalMs >= 0
+    ? options.sweepIntervalMs
+    : DEFAULT_SWEEP_INTERVAL_MS;
+  const hubUpdateMinAdvanceMs = Number.isInteger(options.hubUpdateMinAdvanceMs) && options.hubUpdateMinAdvanceMs >= 0
+    ? options.hubUpdateMinAdvanceMs
+    : DEFAULT_HUB_UPDATE_MIN_ADVANCE_MS;
+
   const path = join(outputDir, '.tokens.json');
   let entries = [];
   const stats = new Map();
+  const notifiedExpiryMs = new Map();
+  const expiredNotifiedIds = new Set();
 
   const status = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if (status) {
@@ -79,18 +100,31 @@ export async function createTokens(outputDir, catalog, options = {}) {
           (Object.hasOwn(entry, 'expiresAt') && !isIsoTimestamp(entry.expiresAt)) ||
           (Object.hasOwn(entry, 'ttlSeconds') && (!Number.isInteger(entry.ttlSeconds) || entry.ttlSeconds < 1 || entry.ttlSeconds > MAX_TTL_SECONDS)) ||
           (Object.hasOwn(entry, 'sliding') && (entry.sliding !== true || !Object.hasOwn(entry, 'expiresAt') || !Object.hasOwn(entry, 'ttlSeconds'))) ||
-          (Object.hasOwn(entry, 'approvedBy') && !isValidPersistedApprovedBy(entry.approvedBy))) {
+          (Object.hasOwn(entry, 'approvedBy') && !isValidPersistedApprovedBy(entry.approvedBy)) ||
+          (Object.hasOwn(entry, 'requestId') && (typeof entry.requestId !== 'string' || !/^[0-9a-f]{32}$/.test(entry.requestId)))) {
         throw new Error('Malformed token registry');
       }
       catalog.entity(entry.entityId);
       ids.add(entry.id);
     }
     entries = data.tokens;
+    const startupNowMs = nowFn();
+    for (const entry of entries) {
+      if (entry.expiresAt !== undefined) {
+        const expMs = Date.parse(entry.expiresAt);
+        if (startupNowMs >= expMs) {
+          expiredNotifiedIds.add(entry.id);
+        } else {
+          notifiedExpiryMs.set(entry.id, expMs);
+        }
+      }
+    }
     await chmod(path, 0o600);
   }
 
   let writeQueue = Promise.resolve();
   let flushPending = false;
+  let sweepTimer = null;
 
   async function writeFileAtomic(snapshot) {
     const temporary = `${path}.${randomUUID()}.tmp`;
@@ -137,13 +171,48 @@ export async function createTokens(outputDir, catalog, options = {}) {
       ttlSeconds: entry.ttlSeconds ?? null,
       sliding: entry.sliding === true,
       ...(entry.approvedBy === undefined ? {} : { approvedBy: entry.approvedBy }),
+      ...(entry.requestId === undefined ? {} : { requestId: entry.requestId }),
       accessCount: stat?.accessCount ?? 0,
       lastUsedAt: stat?.lastUsedAt ?? null,
     };
   }
 
-  async function setExpiry(entityId, id, expiresIn, opts = {}) {
-    catalog.entity(entityId);
+  function metadataWithEntity(entry) {
+    return { ...metadata(entry), entityId: entry.entityId };
+  }
+
+  function notifyIfExpired(entry, nowMs) {
+    if (!entry || entry.expiresAt === undefined) return false;
+    const expMs = Date.parse(entry.expiresAt);
+    if (nowMs < expMs) return false;
+    if (expiredNotifiedIds.has(entry.id)) return true;
+    expiredNotifiedIds.add(entry.id);
+    notifiedExpiryMs.delete(entry.id);
+    if (onGrantExpired) {
+      try { onGrantExpired(metadataWithEntity(entry)); } catch {}
+    }
+    return true;
+  }
+
+  function sweepExpired() {
+    const nowMs = nowFn();
+    for (const entry of entries) {
+      notifyIfExpired(entry, nowMs);
+    }
+  }
+
+  if (sweepIntervalMs > 0) {
+    sweepTimer = setInterval(sweepExpired, sweepIntervalMs);
+    sweepTimer.unref?.();
+  }
+
+  function findBySecret(secret) {
+    if (typeof secret !== 'string' || !secret) return null;
+    const hash = Buffer.from(digest(secret), 'hex');
+    return entries.find(item => timingSafeEqual(hash, Buffer.from(item.hash, 'hex'))) ?? null;
+  }
+
+  async function applyExpiryUpdate(findEntry, expiresIn, opts = {}, includeEntityId = false) {
     const hasSliding = opts && typeof opts === 'object' && opts.sliding !== undefined;
     if (hasSliding && typeof opts.sliding !== 'boolean') {
       throw new ApiError(400, 'sliding must be a boolean');
@@ -151,22 +220,32 @@ export async function createTokens(outputDir, catalog, options = {}) {
     if (expiresIn === undefined && !hasSliding) {
       throw new ApiError(400, 'expiresIn or sliding is required');
     }
+    const maxTtl = Number.isInteger(opts?.maxTtlSeconds) && opts.maxTtlSeconds >= 1
+      ? opts.maxTtlSeconds
+      : MAX_TTL_SECONDS;
+    const allowNull = opts?.allowNull !== false;
     let updatedEntry = null;
     await enqueueMutation(() => {
       const nowMs = nowFn();
-      const entry = entries.find(item => item.entityId === entityId && item.id === id);
+      const entry = findEntry();
       if (!entry) throw new ApiError(404, 'Token not found');
-      if (!active(entry, nowMs)) throw new ApiError(409, 'Token has expired; create a new key');
+      if (!active(entry, nowMs)) {
+        notifyIfExpired(entry, nowMs);
+        throw new ApiError(409, 'Token has expired; create a new key');
+      }
 
       const { expiresAt: _oldExp, ttlSeconds: _oldTtl, sliding: _oldSliding, ...base } = entry;
 
       if (expiresIn === null) {
+        if (!allowNull) {
+          throw new ApiError(400, `ttl_seconds must be an integer between 1 and ${maxTtl}`);
+        }
         if (hasSliding && opts.sliding === true) {
           throw new ApiError(400, 'Sliding expiry requires a finite validity duration');
         }
         updatedEntry = { ...base };
       } else if (expiresIn !== undefined) {
-        const ttl = validateTtlSeconds(expiresIn);
+        const ttl = validateTtlSeconds(expiresIn, maxTtl);
         const nextSliding = hasSliding ? opts.sliding : entry.sliding === true;
         updatedEntry = {
           ...base,
@@ -197,16 +276,75 @@ export async function createTokens(outputDir, catalog, options = {}) {
       }
       return entries.map(value => (value === entry ? updatedEntry : value));
     });
-    return { token: metadata(updatedEntry) };
+    if (updatedEntry.expiresAt !== undefined) {
+      notifiedExpiryMs.set(updatedEntry.id, Date.parse(updatedEntry.expiresAt));
+    } else {
+      notifiedExpiryMs.delete(updatedEntry.id);
+    }
+    return { token: includeEntityId ? metadataWithEntity(updatedEntry) : metadata(updatedEntry) };
+  }
+
+  async function setExpiry(entityId, id, expiresIn, opts = {}) {
+    catalog.entity(entityId);
+    return applyExpiryUpdate(
+      () => entries.find(item => item.entityId === entityId && item.id === id),
+      expiresIn,
+      opts,
+      false,
+    );
+  }
+
+  async function setExpiryById(id, expiresIn, opts = {}) {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) {
+      throw new ApiError(404, 'Token not found');
+    }
+    return applyExpiryUpdate(
+      () => {
+        const found = entries.find(item => item.id === id);
+        if (!found || !catalog.entities().some(entity => entity.id === found.entityId)) return null;
+        return found;
+      },
+      expiresIn,
+      opts,
+      true,
+    );
+  }
+
+  async function setLabelById(id, label, { entityId } = {}) {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) {
+      throw new ApiError(404, 'Token not found');
+    }
+    const cleanName = entityName(label);
+    let updatedEntry = null;
+    await enqueueMutation(() => {
+      const nowMs = nowFn();
+      const entry = entries.find(item => item.id === id);
+      if (!entry || !catalog.entities().some(entity => entity.id === entry.entityId)) {
+        throw new ApiError(404, 'Token not found');
+      }
+      if (entityId !== undefined && entry.entityId !== entityId) {
+        throw new ApiError(403, 'Entity-scoped access only');
+      }
+      if (!active(entry, nowMs)) {
+        notifyIfExpired(entry, nowMs);
+        throw new ApiError(409, 'Token has expired; create a new key');
+      }
+      updatedEntry = { ...entry, name: cleanName };
+      return entries.map(value => (value === entry ? updatedEntry : value));
+    });
+    return { token: metadataWithEntity(updatedEntry) };
   }
 
   return {
     authenticate(secret) {
-      if (typeof secret !== 'string' || !secret) return null;
+      const entry = findBySecret(secret);
+      if (!entry) return null;
       const nowMs = nowFn();
-      const hash = Buffer.from(digest(secret), 'hex');
-      const entry = entries.find(item => timingSafeEqual(hash, Buffer.from(item.hash, 'hex')));
-      if (!entry || !active(entry, nowMs) || !catalog.entities().some(entity => entity.id === entry.entityId)) {
+      if (!active(entry, nowMs)) {
+        notifyIfExpired(entry, nowMs);
+        return null;
+      }
+      if (!catalog.entities().some(entity => entity.id === entry.entityId)) {
         return null;
       }
 
@@ -225,10 +363,54 @@ export async function createTokens(outputDir, catalog, options = {}) {
           if (onExpiryUpdated) {
             try { onExpiryUpdated(entry.id, entry.expiresAt); } catch {}
           }
+          const lastHubNotified = notifiedExpiryMs.get(entry.id) ?? currentExpiresAtMs;
+          if (newExpiresAtMs - lastHubNotified >= hubUpdateMinAdvanceMs) {
+            notifiedExpiryMs.set(entry.id, newExpiresAtMs);
+            if (onSlidingGrantUpdated) {
+              try { onSlidingGrantUpdated(metadataWithEntity(entry)); } catch {}
+            }
+          }
         }
       }
 
-      return { role: 'agent', entityId: entry.entityId, tokenId: entry.id, expiresAt: entry.expiresAt ?? null };
+      return {
+        role: 'agent',
+        entityId: entry.entityId,
+        tokenId: entry.id,
+        name: entry.name,
+        expiresAt: entry.expiresAt ?? null,
+      };
+    },
+    inspect(secret) {
+      const entry = findBySecret(secret);
+      if (!entry) return null;
+      const nowMs = nowFn();
+      if (!active(entry, nowMs)) {
+        notifyIfExpired(entry, nowMs);
+        return null;
+      }
+      if (!catalog.entities().some(entity => entity.id === entry.entityId)) {
+        return null;
+      }
+      return {
+        role: 'agent',
+        entityId: entry.entityId,
+        tokenId: entry.id,
+        name: entry.name,
+        expiresAt: entry.expiresAt ?? null,
+        ttlSeconds: entry.ttlSeconds ?? null,
+        sliding: entry.sliding === true,
+        token: metadataWithEntity(entry),
+      };
+    },
+    getById(tokenId) {
+      if (typeof tokenId !== 'string' || !/^[0-9a-f-]{36}$/.test(tokenId)) return null;
+      const entry = entries.find(item => item.id === tokenId);
+      if (!entry || !catalog.entities().some(entity => entity.id === entry.entityId)) return null;
+      const nowMs = nowFn();
+      const isActive = active(entry, nowMs);
+      if (!isActive) notifyIfExpired(entry, nowMs);
+      return { ...metadataWithEntity(entry), active: isActive };
     },
     resolveById(tokenId) {
       if (typeof tokenId !== 'string' || !/^[0-9a-f-]{36}$/.test(tokenId)) {
@@ -238,13 +420,29 @@ export async function createTokens(outputDir, catalog, options = {}) {
       if (!entry || !catalog.entities().some(entity => entity.id === entry.entityId)) {
         return { status: 'not_found' };
       }
-      const token = { ...metadata(entry), entityId: entry.entityId };
-      if (!active(entry, nowFn())) return { status: 'expired', token };
+      const nowMs = nowFn();
+      const token = metadataWithEntity(entry);
+      if (!active(entry, nowMs)) {
+        notifyIfExpired(entry, nowMs);
+        return { status: 'expired', token };
+      }
       return { status: 'ok', token };
     },
     list(entityId) {
       catalog.entity(entityId);
       return entries.filter(entry => entry.entityId === entityId).map(metadata);
+    },
+    listActive() {
+      const nowMs = nowFn();
+      const validEntities = new Set(catalog.entities().map(entity => entity.id));
+      return entries
+        .map((entry, index) => ({ entry, index }))
+        .filter(({ entry }) => validEntities.has(entry.entityId) && active(entry, nowMs))
+        .sort((a, b) => {
+          const diff = Date.parse(b.entry.createdAt) - Date.parse(a.entry.createdAt);
+          return diff !== 0 ? diff : b.index - a.index;
+        })
+        .map(({ entry }) => metadataWithEntity(entry));
     },
     listAll() {
       const nowMs = nowFn();
@@ -274,6 +472,10 @@ export async function createTokens(outputDir, catalog, options = {}) {
       if (opts?.approvedBy !== undefined && opts?.approvedBy !== null) {
         approvedBy = validateApprovedBy(opts.approvedBy);
       }
+      let requestId;
+      if (opts?.requestId !== undefined && opts?.requestId !== null) {
+        requestId = validateRequestId(opts.requestId);
+      }
       const hasFiniteExpiry = expiresIn !== undefined && expiresIn !== null;
       if (!hasFiniteExpiry && sliding) {
         throw new ApiError(400, 'Sliding expiry requires a finite validity duration');
@@ -298,12 +500,18 @@ export async function createTokens(outputDir, catalog, options = {}) {
           } : {}),
           ...(sliding ? { sliding: true } : {}),
           ...(approvedBy !== undefined ? { approvedBy } : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
         };
         return [...entries, createdEntry];
       });
+      if (createdEntry.expiresAt !== undefined) {
+        notifiedExpiryMs.set(createdEntry.id, Date.parse(createdEntry.expiresAt));
+      }
       return { token: metadata(createdEntry), secret };
     },
     setExpiry,
+    setExpiryById,
+    setLabelById,
     update(entityId, id, patch = {}) {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
         throw new ApiError(400, 'Expected a JSON object');
@@ -312,26 +520,67 @@ export async function createTokens(outputDir, catalog, options = {}) {
     },
     async revoke(entityId, id) {
       catalog.entity(entityId);
+      let removedMeta = null;
       await enqueueMutation(() => {
-        if (!entries.some(entry => entry.entityId === entityId && entry.id === id)) {
+        const nowMs = nowFn();
+        const target = entries.find(entry => entry.entityId === entityId && entry.id === id);
+        if (!target) {
           throw new ApiError(404, 'Token not found');
         }
-        return entries.filter(entry => entry.entityId !== entityId || entry.id !== id);
+        removedMeta = { ...metadataWithEntity(target), active: active(target, nowMs) };
+        return entries.filter(entry => entry !== target);
       });
       stats.delete(id);
+      notifiedExpiryMs.delete(id);
+      expiredNotifiedIds.delete(id);
+      return removedMeta;
+    },
+    async revokeById(id) {
+      if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) {
+        return null;
+      }
+      let removedMeta = null;
+      await enqueueMutation(() => {
+        const nowMs = nowFn();
+        const target = entries.find(entry => entry.id === id);
+        if (!target) return null;
+        removedMeta = { ...metadataWithEntity(target), active: active(target, nowMs) };
+        return entries.filter(entry => entry !== target);
+      });
+      if (removedMeta) {
+        stats.delete(id);
+        notifiedExpiryMs.delete(id);
+        expiredNotifiedIds.delete(id);
+      }
+      return removedMeta;
     },
     async revokeEntity(entityId) {
       let removedIds = [];
+      let removedActive = [];
       await enqueueMutation(() => {
+        const nowMs = nowFn();
         const removed = entries.filter(entry => entry.entityId === entityId);
         if (!removed.length) return null;
         removedIds = removed.map(entry => entry.id);
+        removedActive = removed.filter(entry => active(entry, nowMs)).map(metadataWithEntity);
         return entries.filter(entry => entry.entityId !== entityId);
       });
-      for (const id of removedIds) stats.delete(id);
+      for (const id of removedIds) {
+        stats.delete(id);
+        notifiedExpiryMs.delete(id);
+        expiredNotifiedIds.delete(id);
+      }
+      return removedActive;
     },
+    sweepExpired,
     flush() {
       return writeQueue;
+    },
+    close() {
+      if (sweepTimer !== null) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+      }
     },
   };
 }
